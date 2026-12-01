@@ -1,0 +1,79 @@
+import os
+from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
+from cryptography.fernet import Fernet
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEBUG = os.getenv('ECHO_DEBUG', '0') == '1'
+TESTING = os.getenv('ECHO_TESTING', '0') == '1'
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
+CREDENTIAL_KEY = os.environ.get('ECHO_CREDENTIAL_KEY', '')
+if not SECRET_KEY or not CREDENTIAL_KEY:
+    raise ImproperlyConfigured('Set DJANGO_SECRET_KEY and ECHO_CREDENTIAL_KEY.')
+try:
+    Fernet(CREDENTIAL_KEY.encode())
+except ValueError:
+    raise ImproperlyConfigured('ECHO_CREDENTIAL_KEY must be a valid Fernet key.')
+ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:8000').rstrip('/')
+CSRF_TRUSTED_ORIGINS = [PUBLIC_URL]
+INSTALLED_APPS = ['django.contrib.auth', 'django.contrib.contenttypes',
+                  'django.contrib.sessions', 'rest_framework', 'mailroom']
+MIDDLEWARE = ['django.middleware.security.SecurityMiddleware',
+              'django.contrib.sessions.middleware.SessionMiddleware',
+              'django.middleware.common.CommonMiddleware',
+              'django.middleware.csrf.CsrfViewMiddleware',
+              'django.contrib.auth.middleware.AuthenticationMiddleware',
+              'django.middleware.clickjacking.XFrameOptionsMiddleware']
+ROOT_URLCONF = 'config.urls'
+WSGI_APPLICATION = 'config.wsgi.application'
+DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql',
+                        'NAME': os.getenv('POSTGRES_DB', 'echo'),
+                        'USER': os.getenv('POSTGRES_USER', 'echo'),
+                        'PASSWORD': os.getenv('POSTGRES_PASSWORD', ''),
+                        'HOST': os.getenv('POSTGRES_HOST', 'db'),
+                        'PORT': os.getenv('POSTGRES_PORT', '5432'),
+                        'CONN_MAX_AGE': 60}}
+if TESTING:
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3',
+                            'NAME': BASE_DIR / 'test-local.sqlite3'}}
+AUTH_PASSWORD_VALIDATORS = [
+    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 12}},
+    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+]
+REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework.authentication.SessionAuthentication'],
+                  'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+                  'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.UserRateThrottle'],
+                  'DEFAULT_THROTTLE_RATES': {'user': '120/min', 'login': '10/min'}}
+REDIS_URL = os.getenv('REDIS_URL', 'redis://redis:6379/0')
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.redis.RedisCache', 'LOCATION': REDIS_URL}}
+if TESTING:
+    CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+CELERY_BROKER_URL = REDIS_URL
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TASK_TIME_LIMIT = 120
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BEAT_SCHEDULE = {'dispatch': {'task': 'mailroom.tasks.dispatch', 'schedule': 10.0},
+                        'sync': {'task': 'mailroom.tasks.sync_all', 'schedule': 60.0}}
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_SECURE = not (DEBUG or TESTING)
+CSRF_COOKIE_SECURE = not (DEBUG or TESTING)
+SESSION_COOKIE_AGE = 28800
+SECURE_SSL_REDIRECT = not (DEBUG or TESTING)
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD = True
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
+USE_TZ = True
+TIME_ZONE = 'UTC'
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+DATA_UPLOAD_MAX_MEMORY_SIZE = 8 * 1024 * 1024
+MAIL_HOST_ALLOWLIST = [h.strip().lower() for h in os.getenv('MAIL_HOST_ALLOWLIST', 'smtp.ionos.com,imap.ionos.com,mail.privateemail.com').split(',') if h.strip()]
+LOGGING = {'version': 1, 'disable_existing_loggers': False,
+           'handlers': {'console': {'class': 'logging.StreamHandler'}},
+           'root': {'handlers': ['console'], 'level': 'INFO'}}

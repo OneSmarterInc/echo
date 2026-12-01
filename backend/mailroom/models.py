@@ -1,0 +1,125 @@
+import uuid
+from django.conf import settings
+from django.db import models
+
+
+class Sender(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField(unique=True)
+    name = models.CharField(max_length=150)
+    provider = models.CharField(max_length=80, blank=True)
+    host = models.CharField(max_length=253)
+    port = models.PositiveIntegerField(default=465)
+    imap = models.CharField(max_length=253)
+    credential = models.TextField()
+    limit = models.PositiveIntegerField(default=45)
+    status = models.CharField(max_length=20, default='Not connected')
+    signature_html = models.TextField(blank=True)
+    signature_css = models.TextField(blank=True)
+    users = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='senders')
+    next_send_at = models.DateTimeField(null=True, blank=True)
+    last_sync = models.DateTimeField(null=True, blank=True)
+    sync_uid = models.PositiveBigIntegerField(default=0)
+    uid_validity = models.CharField(max_length=40, blank=True)
+    error = models.CharField(max_length=200, blank=True)
+
+
+class Group(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    name = models.CharField(max_length=150)
+    description = models.CharField(max_length=300, blank=True)
+
+
+class Contact(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(Group, related_name='contacts', on_delete=models.CASCADE)
+    email = models.EmailField()
+    name = models.CharField(max_length=200, blank=True)
+    company = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['group', 'email'], name='unique_group_email')]
+        indexes = [models.Index(fields=['email'])]
+
+
+class Template(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    content = models.JSONField(default=dict)
+
+
+class Campaign(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    name = models.CharField(max_length=150)
+    status = models.CharField(max_length=20, default='Draft', db_index=True)
+    config = models.JSONField(default=dict)
+    senders = models.ManyToManyField(Sender)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class Enrollment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    campaign = models.ForeignKey(Campaign, related_name='enrollments', on_delete=models.PROTECT)
+    sender = models.ForeignKey(Sender, on_delete=models.PROTECT)
+    email = models.EmailField()
+    name = models.CharField(max_length=200, blank=True)
+    company = models.CharField(max_length=200, blank=True)
+    stopped = models.BooleanField(default=False)
+    token = models.UUIDField(default=uuid.uuid4, unique=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['campaign', 'email'], name='unique_campaign_email')]
+
+
+class Outbound(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    enrollment = models.ForeignKey(Enrollment, related_name='outbound', on_delete=models.PROTECT)
+    step = models.IntegerField(default=0)
+    message_id = models.CharField(max_length=255, unique=True)
+    due_at = models.DateTimeField(db_index=True)
+    status = models.CharField(max_length=20, default='queued', db_index=True)
+    subject = models.CharField(max_length=998)
+    body = models.TextField()
+    html = models.TextField(blank=True)
+    sent_at = models.DateTimeField(null=True)
+    attempted_at = models.DateTimeField(null=True)
+    attempts = models.PositiveIntegerField(default=0)
+    error = models.CharField(max_length=200, blank=True)
+    delivery = models.CharField(max_length=20, default='unconfirmed')
+    is_reply = models.BooleanField(default=False)
+    in_reply_to = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['enrollment', 'step'], name='unique_enrollment_step')]
+
+
+class Incoming(models.Model):
+    enrollment = models.ForeignKey(Enrollment, related_name='incoming', on_delete=models.PROTECT)
+    message_id = models.CharField(max_length=255)
+    subject = models.CharField(max_length=998, blank=True)
+    body = models.TextField()
+    received_at = models.DateTimeField(auto_now_add=True)
+    unread = models.BooleanField(default=True)
+    archived = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['enrollment', 'message_id'], name='unique_incoming_message')]
+
+
+class Suppression(models.Model):
+    email = models.EmailField(unique=True)
+    reason = models.CharField(max_length=100)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class Draft(models.Model):
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    content = models.JSONField(null=True)
+
+
+class Audit(models.Model):
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    action = models.CharField(max_length=200)
+    created = models.DateTimeField(auto_now_add=True)

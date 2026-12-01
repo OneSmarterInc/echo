@@ -1,0 +1,108 @@
+import html
+import imaplib
+import ipaddress
+import socket
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formataddr
+
+import bleach
+from bleach.css_sanitizer import CSSSanitizer
+from cryptography.fernet import Fernet
+from django.conf import settings
+from premailer import transform
+
+
+def encrypt(value: str) -> str:
+    return Fernet(settings.CREDENTIAL_KEY.encode()).encrypt(value.encode()).decode()
+
+
+def decrypt(value: str) -> str:
+    return Fernet(settings.CREDENTIAL_KEY.encode()).decrypt(value.encode()).decode()
+
+
+def validate_host(host: str) -> None:
+    if host.lower() not in settings.MAIL_HOST_ALLOWLIST:
+        raise ValueError('Mail server is not in the administrator host allowlist.')
+    addresses = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        raise ValueError('Mail servers must resolve only to public addresses.')
+
+
+def smtp(sender):
+    validate_host(sender.host)
+    context = ssl.create_default_context()
+    if sender.port == 465:
+        client = smtplib.SMTP_SSL(sender.host, 465, timeout=25, context=context)
+    elif sender.port == 587:
+        client = smtplib.SMTP(sender.host, 587, timeout=25)
+        client.ehlo()
+        client.starttls(context=context)
+        client.ehlo()
+    else:
+        raise ValueError('Only TLS port 465 or STARTTLS port 587 is supported.')
+    try:
+        client.login(sender.email, decrypt(sender.credential))
+    except Exception:
+        client.close()
+        raise
+    return client
+
+
+def imap(sender):
+    validate_host(sender.imap)
+    client = imaplib.IMAP4_SSL(sender.imap, 993, ssl_context=ssl.create_default_context(), timeout=25)
+    try:
+        client.login(sender.email, decrypt(sender.credential))
+    except Exception:
+        client.shutdown()
+        raise
+    return client
+
+
+def render_html(source: str, css: str, name: str, design=None) -> str:
+    design = design or {}
+    accent = design.get('accent', '#dc304c')
+    radius = str(design.get('radius', 6)) + 'px'
+    css = css.replace('var(--accent)', accent).replace('var(--radius)', radius)
+    source = source.replace('{{first_name}}', html.escape(name or 'there'))
+    # Never fetch stylesheets, images, or URLs during email rendering.
+    inline = transform(source or '<div></div>', css_text=css, allow_network=False,
+                       allow_loading_external_files=False, disable_validation=True)
+    return bleach.clean(inline, tags=['div', 'p', 'span', 'br', 'h1', 'h2', 'h3', 'table',
+                        'tbody', 'thead', 'tr', 'td', 'th', 'a', 'img', 'strong', 'em', 'ul', 'ol', 'li', 'hr'],
+                        attributes={'*': ['style'], 'a': ['href'], 'img': ['src', 'alt', 'width', 'height'],
+                                    'table': ['width', 'cellpadding', 'cellspacing'], 'td': ['width', 'align']},
+                        protocols=['https', 'mailto'], css_sanitizer=CSSSanitizer(), strip=True)
+
+
+def build_message(outbound):
+    enrollment = outbound.enrollment
+    sender = enrollment.sender
+    msg = EmailMessage()
+    msg['From'] = formataddr((sender.name, sender.email))
+    msg['To'] = enrollment.email
+    msg['Subject'] = outbound.subject
+    msg['Message-ID'] = outbound.message_id
+    if outbound.in_reply_to:
+        msg['In-Reply-To'] = outbound.in_reply_to
+        msg['References'] = outbound.in_reply_to
+    unsubscribe = f'{settings.PUBLIC_URL}/api/unsubscribe/{enrollment.token}/'
+    if not outbound.is_reply:
+        msg['List-Unsubscribe'] = f'<{unsubscribe}>'
+        msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
+    plain = outbound.body
+    if sender.signature_html:
+        plain += '\n\n' + bleach.clean(sender.signature_html, tags=[], strip=True)
+    if not outbound.is_reply:
+        plain += f'\n\nUnsubscribe: {unsubscribe}'
+    msg.set_content(plain)
+    if outbound.html or sender.signature_html:
+        content = outbound.html or '<p>' + html.escape(outbound.body).replace('\n', '<br>') + '</p>'
+        if sender.signature_html:
+            content += render_html(sender.signature_html, sender.signature_css, '')
+        if not outbound.is_reply:
+            content += f'<p><a href="{html.escape(unsubscribe)}">Unsubscribe</a></p>'
+        msg.add_alternative(content, subtype='html')
+    return msg

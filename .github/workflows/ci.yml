@@ -52,3 +52,20 @@ jobs:
       - run: python3 deploy/generate_env.py
       - run: docker compose config --quiet
       - run: docker compose build
+      - run: docker compose up -d --wait db redis
+      - run: docker compose run --rm api python manage.py migrate
+      - run: docker compose run --rm api python manage.py check --deploy --fail-level WARNING
+      - run: docker compose up -d api worker beat web
+      - name: Verify API through the web proxy and worker startup
+        run: |
+          for attempt in $(seq 1 12); do
+            if docker compose exec -T web wget -qO- --header='Host: echo.your-domain.com' --header='X-Forwarded-Proto: https' http://127.0.0.1/api/health/; then
+              docker compose exec -T api celery -A config inspect ping --timeout 10
+              exit $?
+            fi
+            sleep 5
+          done
+          docker compose logs --tail=50 api worker beat web
+          exit 1
+      - if: always()
+        run: docker compose down

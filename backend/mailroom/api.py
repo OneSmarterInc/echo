@@ -94,7 +94,7 @@ def snapshot(user, selection=None):
                               'hourly': campaign_hours,
                               'senderIds': [str(s.id) for s in campaign.senders.all()],
                               'audience': [{'id': str(e.id), 'email': e.email, 'name': e.name, 'company': e.company} for e in enrollments],
-                              'readReceipts': sum(j.read_receipt_at is not None for j in accepted), 'deliveryReported': sum(j.delivery == 'reported' for j in accepted), 'bounceReported': sum(j.delivery == 'bounce_reported' for j in accepted),
+                              'imageLoads': sum(j.first_image_load_at is not None for j in accepted), 'readReceipts': sum(j.read_receipt_at is not None for j in accepted), 'deliveryReported': sum(j.delivery == 'reported' for j in accepted), 'bounceReported': sum(j.delivery == 'bounce_reported' for j in accepted),
                               'accepted': len(accepted), 'confirmed': sum(j.delivery == 'confirmed' for j in accepted),
                               'bounced': sum(j.delivery == 'bounced' for j in accepted), 'replies': len(replies),
                               'created': campaign.created.isoformat(), 'failed': sum(j.status == 'failed' for j in jobs)})
@@ -274,7 +274,7 @@ def save_campaign(user, data):
     if status == 'Completed' and previous != 'Completed':
         raise ValidationError('Campaign completion is determined by the sending worker.')
     if previous != 'Draft':
-        editable = ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval', 'sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt']
+        editable = ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval', 'sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking']
         proposed = {**campaign.config, **{key: data[key] for key in editable if key in data}}
         proposed = validate_config(proposed)
         original = validate_config(campaign.config)
@@ -305,7 +305,7 @@ def save_campaign(user, data):
     if owned(Group.objects.all(), user).filter(id__in=group_ids).count() != len(set(group_ids)):
         raise PermissionDenied('Recipient group access denied.')
     config = {k: data.get(k) for k in ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval']}
-    config.update({key: data[key] for key in ['sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt'] if key in data})
+    config.update({key: data[key] for key in ['sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking'] if key in data})
     config = validate_config(config)
     name = str(data.get('name', '')).strip()
     if not name or len(name) > 150:

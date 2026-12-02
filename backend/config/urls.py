@@ -1,7 +1,8 @@
 from django.urls import path
-from mailroom import api, planning_api, read_api, operations
+from mailroom import api, planning_api, read_api, operations, tracking
 
 urlpatterns = [
+    path("api/tracking/pixel/<str:token>.gif", tracking.pixel),
     path("api/operations/health/", operations.health),
     path('api/view/', read_api.change_view),
     path('api/read/<str:kind>/<uuid:identifier>/contacts/', read_api.contacts_page),

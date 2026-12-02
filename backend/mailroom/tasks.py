@@ -105,10 +105,11 @@ def send_one(sender_id):
         if not job:
             return
         job.status = 'sending'
+        job.image_tracking = not job.is_reply and job.enrollment.campaign.config.get('imageTracking', False)
         job.read_receipt_requested = not job.is_reply and job.enrollment.campaign.config.get('requestReadReceipt', False)
         job.attempts += 1
         job.attempted_at = timezone.now()
-        job.save(update_fields=['status', 'attempts', 'attempted_at', 'read_receipt_requested'])
+        job.save(update_fields=['status', 'attempts', 'attempted_at', 'read_receipt_requested', 'image_tracking'])
         from .services import sending_pause
         sender.next_send_at = timezone.now() + timedelta(seconds=sending_pause(job.enrollment.campaign.config))
         sender.save(update_fields=['next_send_at'])
@@ -168,7 +169,8 @@ def send_one(sender_id):
             except Exception:
                 logger.warning('SMTP connection cleanup failed for outbound %s', job.id)
     with transaction.atomic():
-        job.save()
+        # Preserve tracking events received while SMTP submission was in flight.
+        job.save(update_fields=['status', 'error', 'due_at', 'sent_at'])
         if job.status == 'accepted' and not job.is_reply:
             from .services import schedule_next
             schedule_next(job.enrollment)

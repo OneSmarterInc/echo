@@ -6,7 +6,7 @@
                 request>uri replace "[redacted]"
                 request>headers delete
                 resp_headers delete
-                msg regexp "(?i)/api/unsubscribe/[^/\\s?\"'<>]+" "/api/unsubscribe/[redacted]"
+                msg regexp "(?i)/api/(?:unsubscribe|tracking/pixel)/[^/\\s?\"'<>]+" "/api/unsubscribe/[redacted]"
             }
         }
     }

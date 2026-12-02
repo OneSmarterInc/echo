@@ -86,6 +86,8 @@ class Outbound(models.Model):
     body = models.TextField()
     html = models.TextField(blank=True)
     sent_at = models.DateTimeField(null=True)
+    image_tracking = models.BooleanField(default=False)
+    first_image_load_at = models.DateTimeField(null=True, blank=True)
     read_receipt_requested = models.BooleanField(default=False)
     read_receipt_at = models.DateTimeField(null=True, blank=True)
     attempted_at = models.DateTimeField(null=True)

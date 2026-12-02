@@ -3,7 +3,7 @@ import logging
 import re
 from urllib.parse import unquote
 
-TOKEN_PATH = re.compile(r"(/api/unsubscribe/)[^/\s?\"'<>]+", re.IGNORECASE)
+TOKEN_PATH = re.compile(r"(/api/(?:unsubscribe|tracking/pixel)/)[^/\s?\"'<>]+", re.IGNORECASE)
 ENCODED_BYTES = re.compile(r"(?:%[0-9a-f]{2})+", re.IGNORECASE)
 
 

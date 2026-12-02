@@ -19,7 +19,7 @@ EXCLUDED = {
     'groups': {'contacts', 'contactCount'},
     'senders': {'sent', 'lastSync', 'error'},
     'campaigns': {'hourly', 'audience', 'accepted', 'confirmed', 'bounced',
-                  'readReceipts', 'deliveryReported', 'bounceReported', 'replies', 'created', 'failed', 'audienceCount', 'preparationStatus'},
+                  'imageLoads', 'readReceipts', 'deliveryReported', 'bounceReported', 'replies', 'created', 'failed', 'audienceCount', 'preparationStatus'},
     'conversations': {'messages', 'messageCount', 'category', 'subject', 'contact', 'senderId', 'campaignId'},
 }
 FIELDS = ('senders', 'groups', 'templates', 'campaigns', 'accounts',

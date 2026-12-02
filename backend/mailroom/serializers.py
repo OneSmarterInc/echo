@@ -120,6 +120,7 @@ def validate_sending_options(attrs):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    imageTracking = Boolean(required=False)
     requestReadReceipt = Boolean(required=False)
     sendingDays = serializers.ListField(
         child=Integer(min_value=0, max_value=6), min_length=1, max_length=7, required=False
@@ -141,6 +142,9 @@ class ConfigSerializer(SendingOptionsSerializer):
 
     def validate(self, attrs):
         validate_sending_options(attrs)
+        if attrs.get('imageTracking'):
+            from .tracking import validate_tracking_origin
+            validate_tracking_origin()
         if attrs['windowStart'] >= attrs['windowEnd']:
             raise serializers.ValidationError({'windowEnd': 'Must be after the start time.'})
         errors = {}

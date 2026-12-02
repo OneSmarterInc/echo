@@ -1,0 +1,62 @@
+Creating test database for alias 'default' ('file:memorydb_default?mode=memory&cache=shared')...
+
+Found 22 test(s).
+Operations to perform:
+  Synchronize unmigrated apps: rest_framework
+  Apply all migrations: auth, contenttypes, mailroom, sessions
+Synchronizing apps without migrations:
+  Creating tables...
+    Running deferred SQL...
+Running migrations:
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+  Applying auth.0001_initial... OK
+  Applying auth.0002_alter_permission_name_max_length... OK
+  Applying auth.0003_alter_user_email_max_length... OK
+  Applying auth.0004_alter_user_username_opts... OK
+  Applying auth.0005_alter_user_last_login_null... OK
+  Applying auth.0006_require_contenttypes_0002... OK
+  Applying auth.0007_alter_validators_add_error_messages... OK
+  Applying auth.0008_alter_user_username_max_length... OK
+  Applying auth.0009_alter_user_last_name_max_length... OK
+  Applying auth.0010_alter_group_name_max_length... OK
+  Applying auth.0011_update_proxy_permissions... OK
+  Applying auth.0012_alter_user_first_name_max_length... OK
+  Applying mailroom.0001_initial... OK
+test_cannot_forge_connection_status (mailroom.tests.MailroomTests.test_cannot_forge_connection_status) ... Bad Request: /api/mutate/
+ok
+test_credentials_encrypted_and_omitted (mailroom.tests.MailroomTests.test_credentials_encrypted_and_omitted) ... ok
+test_daily_cap_prevents_dispatch (mailroom.tests.MailroomTests.test_daily_cap_prevents_dispatch) ... ok
+test_forged_counts_are_not_saved (mailroom.tests.MailroomTests.test_forged_counts_are_not_saved) ... ok
+test_html_sanitized_and_inlined (mailroom.tests.MailroomTests.test_html_sanitized_and_inlined) ... ok
+test_inactive_owner_blocks_sending (mailroom.tests.MailroomTests.test_inactive_owner_blocks_sending) ... ok
+test_inflight_mailbox_prevents_second_submission (mailroom.tests.MailroomTests.test_inflight_mailbox_prevents_second_submission) ... ok
+test_last_admin_protected (mailroom.tests.MailroomTests.test_last_admin_protected) ... Bad Request: /api/mutate/
+ok
+test_launch_suppression_and_deduplication (mailroom.tests.MailroomTests.test_launch_suppression_and_deduplication) ... ok
+test_login_requires_csrf (mailroom.tests.MailroomTests.test_login_requires_csrf) ... Forbidden (CSRF cookie not set.): /api/login/
+ok
+test_matching_delivery_report_confirms_only_known_recipient (mailroom.tests.MailroomTests.test_matching_delivery_report_confirms_only_known_recipient) ... ok
+test_paused_campaign_prevents_dispatch (mailroom.tests.MailroomTests.test_paused_campaign_prevents_dispatch) ... ok
+test_private_host_rejected (mailroom.tests.MailroomTests.test_private_host_rejected) ... ok
+test_reply_endpoint_is_idempotent (mailroom.tests.MailroomTests.test_reply_endpoint_is_idempotent) ... ok
+test_reply_matching_and_deduplication (mailroom.tests.MailroomTests.test_reply_matching_and_deduplication) ... ok
+test_sending_accepts_and_schedules_followup (mailroom.tests.MailroomTests.test_sending_accepts_and_schedules_followup) ... ok
+test_timezone_window (mailroom.tests.MailroomTests.test_timezone_window) ... ok
+test_unauthenticated_denied (mailroom.tests.MailroomTests.test_unauthenticated_denied) ... Forbidden: /api/state/
+ok
+test_uncertain_submission_never_retried (mailroom.tests.MailroomTests.test_uncertain_submission_never_retried) ... Mail transport failed for outbound b5fa44b8-2146-40f2-8026-5722e2c273d8, status uncertain
+ok
+test_unrelated_message_not_imported (mailroom.tests.MailroomTests.test_unrelated_message_not_imported) ... ok
+test_unsubscribe_get_safe_post_suppresses (mailroom.tests.MailroomTests.test_unsubscribe_get_safe_post_suppresses) ... ok
+test_user_scope_and_admin_denial (mailroom.tests.MailroomTests.test_user_scope_and_admin_denial) ... Forbidden: /api/mutate/
+ok
+
+----------------------------------------------------------------------
+Ran 22 tests in 14.603s
+
+OK
+Destroying test database for alias 'default' ('file:memorydb_default?mode=memory&cache=shared')...
+
+  Applying sessions.0001_initial... OK
+System check identified no issues (0 silenced).

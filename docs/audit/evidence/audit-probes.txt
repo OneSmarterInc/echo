@@ -1,0 +1,46 @@
+test_probe_authenticated_login_not_throttled (__main__.AuditProbes.test_probe_authenticated_login_not_throttled) ... ok
+test_probe_global_suppression_visible_and_writable (__main__.AuditProbes.test_probe_global_suppression_visible_and_writable) ... ok
+test_probe_nested_input_raises_attribute_error (__main__.AuditProbes.test_probe_nested_input_raises_attribute_error) ... Internal Server Error: /api/mutate/
+Traceback (most recent call last):
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\django\core\handlers\exception.py", line 55, in inner
+    response = get_response(request)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\django\core\handlers\base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\django\views\decorators\csrf.py", line 65, in _view_wrapper
+    return view_func(request, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\django\views\generic\base.py", line 105, in view
+    return self.dispatch(request, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\rest_framework\views.py", line 526, in dispatch
+    response = self.handle_exception(exc)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\rest_framework\views.py", line 474, in handle_exception
+    self.raise_uncaught_exception(exc)
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\rest_framework\views.py", line 485, in raise_uncaught_exception
+    raise exc
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\rest_framework\views.py", line 523, in dispatch
+    response = handler(request, *args, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\.venv\Lib\site-packages\rest_framework\decorators.py", line 50, in handler
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\backend\mailroom\api.py", line 274, in mutate
+    save_campaign(request.user, data)
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\backend\mailroom\api.py", line 218, in save_campaign
+    validate_config(config)
+  File "C:\Users\ammar\OneDrive\\ubb38\uc11c\ChatGPT\echo\backend\mailroom\services.py", line 23, in validate_config
+    if not step['subject'].strip() or not step['body'].strip() or '\n' in step['subject'] or '\r' in step['subject']:
+           ^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'int' object has no attribute 'strip'
+ok
+test_probe_owner_revoked_during_connect_still_sends (__main__.AuditProbes.test_probe_owner_revoked_during_connect_still_sends) ... ok
+test_probe_recent_history_absent_from_snapshot (__main__.AuditProbes.test_probe_recent_history_absent_from_snapshot) ... ok
+test_probe_starvation (__main__.AuditProbes.test_probe_starvation) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 3.951s
+
+OK

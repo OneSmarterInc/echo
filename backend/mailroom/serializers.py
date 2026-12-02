@@ -1,0 +1,299 @@
+"""Write contracts: strict JSON types, bounded nested values and field errors."""
+
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from django.utils import timezone
+from rest_framework import serializers
+
+
+class Text(serializers.CharField):
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail('invalid')
+        return super().to_internal_value(data)
+
+
+class Integer(serializers.IntegerField):
+    def to_internal_value(self, data):
+        if type(data) is not int:
+            self.fail('invalid')
+        return super().to_internal_value(data)
+
+
+class Boolean(serializers.BooleanField):
+    def to_internal_value(self, data):
+        if type(data) is not bool:
+            self.fail('invalid', input=data)
+        return data
+
+
+class Identifier(Text):
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            return str(uuid.UUID(value))
+        except ValueError:
+            raise serializers.ValidationError('Enter a valid UUID.')
+
+
+class Email(Text):
+    def __init__(self, **kwargs):
+        super().__init__(max_length=254, **kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data).strip().lower()
+        return serializers.EmailField().run_validation(value)
+
+
+class Zone(Text):
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise serializers.ValidationError('Choose a valid time zone.')
+        return value
+
+
+class Clock(Text):
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            datetime.strptime(value, '%H:%M')
+        except ValueError:
+            raise serializers.ValidationError('Use HH:MM.')
+        if len(value) != 5:
+            raise serializers.ValidationError('Use HH:MM.')
+        return value
+
+
+class Start(Text):
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        if value:
+            try:
+                datetime.fromisoformat(value)
+            except ValueError:
+                raise serializers.ValidationError('Use an ISO date and time.')
+        return value
+
+
+def ids(**kwargs):
+    return serializers.ListField(child=Identifier(), max_length=1000, **kwargs)
+
+
+class DesignSerializer(serializers.Serializer):
+    format = serializers.ChoiceField(choices=['text', 'html'], required=False)
+    html = Text(max_length=200000, allow_blank=True, trim_whitespace=False, required=False)
+    css = Text(max_length=50000, allow_blank=True, trim_whitespace=False, required=False)
+    accent = Text(max_length=80, allow_blank=True, required=False)
+    background = Text(max_length=80, allow_blank=True, required=False)
+    radius = Integer(min_value=0, max_value=24, required=False)
+    templateId = Identifier(required=False)
+
+
+class StepSerializer(DesignSerializer):
+    subject = Text(max_length=998, allow_blank=True, trim_whitespace=False)
+    body = Text(max_length=100000, allow_blank=True, trim_whitespace=False)
+    delay = Integer(min_value=0, max_value=90, default=0)
+
+    def validate_subject(self, value):
+        if '\r' in value or '\n' in value:
+            raise serializers.ValidationError('Subject must be a single line.')
+        return value
+
+
+class ConfigSerializer(serializers.Serializer):
+    groupIds = ids(required=False)
+    steps = serializers.ListField(child=StepSerializer(), min_length=1, max_length=20)
+    timezone = Zone(max_length=100)
+    windowStart = Clock()
+    windowEnd = Clock()
+    interval = Integer(min_value=30, max_value=86400)
+    weekdays = Boolean(default=True)
+    excludeRecent = Boolean(default=True)
+    start = Start(allow_blank=True, default='')
+
+    def validate(self, attrs):
+        if attrs['windowStart'] >= attrs['windowEnd']:
+            raise serializers.ValidationError({'windowEnd': 'Must be after the start time.'})
+        errors = {}
+        for index, step in enumerate(attrs['steps']):
+            invalid = {
+                key: ['This field may not be blank.']
+                for key in ['subject', 'body']
+                if not step[key].strip()
+            }
+            if invalid:
+                errors[index] = invalid
+        if errors:
+            raise serializers.ValidationError({'steps': errors})
+        return attrs
+
+
+class ContactSerializer(serializers.Serializer):
+    id = Identifier(required=False)
+    email = Email()
+    name = Text(max_length=200, allow_blank=True, default='')
+    company = Text(max_length=200, allow_blank=True, default='')
+
+
+class GroupSerializer(serializers.Serializer):
+    id = Identifier()
+    name = Text(max_length=150)
+    description = Text(max_length=300, allow_blank=True, default='')
+    contacts = serializers.ListField(child=ContactSerializer(), max_length=50000, default=list)
+
+
+class TemplateSerializer(DesignSerializer):
+    id = Identifier()
+    name = Text(max_length=150)
+    subject = Text(max_length=998)
+    body = Text(max_length=100000, trim_whitespace=False)
+
+    def validate_subject(self, value):
+        return StepSerializer().validate_subject(value)
+
+    def validate_body(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('This field may not be blank.')
+        return value
+
+
+class SenderSerializer(serializers.Serializer):
+    # Keep partial records compatible; creation requirements are checked by the service.
+    id = Identifier()
+    name = Text(max_length=150, required=False)
+    email = Email(required=False)
+    provider = Text(max_length=80, required=False)
+    host = Text(max_length=253, required=False)
+    imap = Text(max_length=253, required=False)
+    port = Integer(min_value=1, max_value=65535, required=False)
+    limit = Integer(min_value=1, max_value=10000, required=False)
+    status = serializers.ChoiceField(choices=['Ready', 'Paused', 'Not connected'], required=False)
+    password = Text(max_length=4096, trim_whitespace=False, required=False, allow_blank=True)
+    signatureHtml = Text(max_length=50000, trim_whitespace=False, allow_blank=True, required=False)
+    signatureCss = Text(max_length=20000, trim_whitespace=False, allow_blank=True, required=False)
+
+    def validate_port(self, value):
+        if value not in [465, 587]:
+            raise serializers.ValidationError('Choose TLS 465 or STARTTLS 587.')
+        return value
+
+
+class AccountSerializer(serializers.Serializer):
+    id = Text(max_length=255, required=False)
+    name = Text(max_length=150, allow_blank=True, required=False)
+    email = Email()
+    role = serializers.ChoiceField(choices=['Admin', 'User'], required=False)
+    active = Boolean(required=False)
+    senderIds = ids(required=False)
+    password = Text(max_length=4096, trim_whitespace=False, allow_blank=True, required=False)
+
+
+class CampaignSerializer(serializers.Serializer):
+    id = Identifier()
+    name = Text(max_length=150, allow_blank=True, required=False)
+    status = serializers.ChoiceField(
+        choices=['Draft', 'Running', 'Scheduled', 'Paused', 'Archived', 'Completed'], required=False
+    )
+    senderIds = ids(required=False)
+    groupIds = ids(required=False)
+    steps = serializers.ListField(
+        child=StepSerializer(), min_length=1, max_length=20, required=False
+    )
+    timezone = Zone(max_length=100, required=False)
+    windowStart = Clock(required=False)
+    windowEnd = Clock(required=False)
+    interval = Integer(min_value=30, max_value=86400, required=False)
+    weekdays = Boolean(required=False)
+    excludeRecent = Boolean(required=False)
+    start = Start(allow_blank=True, required=False)
+
+    def validate(self, attrs):
+        if (
+            all(key in attrs for key in ['windowStart', 'windowEnd'])
+            and attrs['windowStart'] >= attrs['windowEnd']
+        ):
+            raise serializers.ValidationError({'windowEnd': 'Must be after the start time.'})
+        return attrs
+
+
+class DraftSerializer(CampaignSerializer):
+    """Allow incomplete text while always persisting a renderable draft shape."""
+
+    id = Identifier(default=lambda: str(uuid.uuid4()))
+    name = Text(max_length=150, allow_blank=True, default='Untitled campaign')
+    senderIds = ids(default=list)
+    groupIds = ids(default=list)
+    steps = serializers.ListField(
+        child=StepSerializer(),
+        min_length=1,
+        max_length=20,
+        default=lambda: [{'subject': '', 'body': '', 'delay': 0}],
+    )
+    timezone = Zone(max_length=100, default='UTC')
+    windowStart = Clock(default='09:00')
+    windowEnd = Clock(default='17:00')
+    interval = Integer(min_value=30, max_value=86400, default=90)
+    weekdays = Boolean(default=True)
+    excludeRecent = Boolean(default=True)
+    start = Start(allow_blank=True, default='')
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        attrs.update(
+            status='Draft',
+            audience=[],
+            accepted=0,
+            confirmed=0,
+            bounced=0,
+            replies=0,
+            created=timezone.now().isoformat(),
+        )
+        return attrs
+
+
+class ConversationSerializer(serializers.Serializer):
+    id = Identifier()
+    unread = Boolean(required=False)
+    archived = Boolean(required=False)
+
+
+class SuppressionSerializer(serializers.Serializer):
+    email = Email()
+    reason = Text(max_length=100, allow_blank=True, required=False)
+
+
+class PatchSerializer(serializers.Serializer):
+    senders = serializers.ListField(child=SenderSerializer(), max_length=1000, required=False)
+    groups = serializers.ListField(child=GroupSerializer(), max_length=1000, required=False)
+    templates = serializers.ListField(child=TemplateSerializer(), max_length=1000, required=False)
+    campaigns = serializers.ListField(child=CampaignSerializer(), max_length=1000, required=False)
+    accounts = serializers.ListField(child=AccountSerializer(), max_length=1000, required=False)
+    suppression = serializers.ListField(
+        child=SuppressionSerializer(), max_length=1000, required=False
+    )
+    conversations = serializers.ListField(
+        child=ConversationSerializer(), max_length=1000, required=False
+    )
+    draft = DraftSerializer(allow_null=True, required=False)
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and set(data) - set(self.fields):
+            raise serializers.ValidationError(
+                {'non_field_errors': ['Unsupported workspace change.']}
+            )
+        return super().to_internal_value(data)
+
+
+class MutationSerializer(serializers.Serializer):
+    patch = PatchSerializer(default=dict)
+    ifMatch = serializers.DictField(child=Text(max_length=64, allow_null=True), required=False)
+
+
+class ReplySerializer(serializers.Serializer):
+    id = Identifier()
+    body = Text(max_length=100000)

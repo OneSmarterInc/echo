@@ -1,7 +1,6 @@
 import uuid
 import hashlib
 import time
-from datetime import timedelta
 from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -15,7 +14,8 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
 from django.utils.decorators import method_decorator
 from rest_framework.decorators import api_view, permission_classes, authentication_classes
-from rest_framework.exceptions import ValidationError, PermissionDenied
+from rest_framework.exceptions import APIException, ValidationError, PermissionDenied
+from redis.exceptions import RedisError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -23,7 +23,8 @@ from rest_framework.views import APIView
 from .models import Sender, Group, Contact, Template, Campaign, Enrollment, Outbound, Incoming, Suppression, Draft, Audit
 from .services import launch, validate_config
 from .transport import encrypt, smtp, imap
-from .validation import validate_record
+from .serializers import MutationSerializer, ReplySerializer
+from .concurrency import revisions, check_preconditions
 
 User = get_user_model()
 
@@ -57,15 +58,17 @@ def check_id(value):
         raise ValidationError('Invalid record identifier.')
 
 
-def snapshot(user):
+def snapshot(user, selection=None):
+    def selected(query, field, key='id'):
+        return query if selection is None else query.filter(**{key + '__in': selection.get(field, [])})
     suppressed = Suppression.objects.all()
     if not user.is_staff:
         known = Contact.objects.filter(group__owner=user).values('email')
         correspondents = Enrollment.objects.filter(campaign__owner=user).values('email')
         suppressed = suppressed.filter(Q(email__in=known) | Q(email__in=correspondents))
-    senders = list(sender_scope(user).prefetch_related('users'))
-    campaigns = list(owned(Campaign.objects.all(), user).prefetch_related('senders', 'enrollments__outbound', 'enrollments__incoming'))
-    groups = owned(Group.objects.prefetch_related('contacts'), user)
+    senders = list(selected(sender_scope(user), 'senders').prefetch_related('users'))
+    campaigns = list(selected(owned(Campaign.objects.all(), user), 'campaigns').prefetch_related(*(['senders', 'enrollments__outbound', 'enrollments__incoming'] if selection is None else ['senders'])))
+    groups = selected(owned(Group.objects.prefetch_related(*(['contacts'] if selection is None else [])), user), 'groups')
     now = timezone.now()
     start_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     daily = dict(Outbound.objects.filter(enrollment__sender__in=senders, sent_at__gte=start_day).values('enrollment__sender_id').annotate(n=Count('id')).values_list('enrollment__sender_id', 'n'))
@@ -75,7 +78,7 @@ def snapshot(user):
                     'lastSync': s.last_sync.isoformat() if s.last_sync else None, 'error': s.error} for s in senders]
     campaign_data, conversations, queue = [], [], []
     for campaign in campaigns:
-        enrollments = list(campaign.enrollments.all())
+        enrollments = list(campaign.enrollments.all()) if selection is None else []
         jobs = [job for enrollment in enrollments for job in enrollment.outbound.all()]
         accepted = [j for j in jobs if j.status == 'accepted']
         replies = [e for e in enrollments if list(e.incoming.all())]
@@ -115,30 +118,40 @@ def snapshot(user):
                                   'subject': incoming[-1].subject, 'messages': messages, 'unread': any(m.unread for m in incoming),
                                   'archived': all(m.archived for m in incoming),
                                   'category': 'Replied' if messages[-1]['direction'] == 'out' else 'Needs reply'})
-    accounts = User.objects.all().prefetch_related('senders') if user.is_staff else User.objects.filter(id=user.id).prefetch_related('senders')
+    accounts = list(selected(User.objects.all() if user.is_staff else User.objects.filter(id=user.id), 'accounts').prefetch_related('senders'))
     hours = [{'hour': h, 'sent': 0, 'replies': 0} for h in range(24)]
     for when in Outbound.objects.filter(enrollment__campaign__in=campaigns, sent_at__gte=start_day).values_list('sent_at', flat=True):
         hours[when.hour]['sent'] += 1
     for when in Incoming.objects.filter(enrollment__campaign__in=campaigns, received_at__gte=start_day).values_list('received_at', flat=True):
         hours[when.hour]['replies'] += 1
-    return {'version': 1, 'currentAccountId': str(user.id), 'senders': sender_data,
-            'groups': [{'id': str(g.id), 'name': g.name, 'description': g.description,
-                        'contacts': [{'id': str(c.id), 'email': c.email, 'name': c.name, 'company': c.company} for c in g.contacts.all()]} for g in groups],
-            'templates': [{**t.content, 'id': str(t.id)} for t in owned(Template.objects.all(), user)],
+    result = {'version': 1, 'currentAccountId': str(user.id), 'senders': sender_data,
+            'groups': [{'id': str(g.id), 'name': g.name, 'description': g.description, 'revision': g.revision,
+                        'contacts': [{'id': str(c.id), 'email': c.email, 'name': c.name, 'company': c.company} for c in (g.contacts.all() if selection is None else [])]} for g in groups],
+            'templates': [{**t.content, 'id': str(t.id)} for t in selected(owned(Template.objects.all(), user), 'templates')],
             'campaigns': campaign_data, 'conversations': conversations,
             'accounts': [{'id': str(a.id), 'name': a.first_name or a.username, 'email': a.email,
                           'role': 'Admin' if a.is_staff else 'User', 'active': a.is_active,
                           'senderIds': [str(s.id) for s in a.senders.all()]} for a in accounts],
-            'suppression': [{'email': s.email, 'reason': s.reason if user.is_staff else 'Do not send'} for s in suppressed],
+            'suppression': [{'email': s.email, 'reason': s.reason if user.is_staff else 'Do not send'} for s in selected(suppressed, 'suppression', 'email')],
             'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first(),
             'activity': [f'{a.created.isoformat()} · {a.action}' for a in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
             'queue': queue[:500], 'hourly': hours}
+    secret_versions = {f'senders:{s.id}': s.credential for s in senders}
+    secret_versions.update({f'accounts:{a.id}': a.password for a in accounts})
+    result['revisions'] = revisions(result, secret_versions)
+    return result
 
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def session(request):
     return Response({'csrfToken': get_token(request), 'authenticated': request.user.is_authenticated})
+
+
+class LoginUnavailable(APIException):
+    status_code = 503
+    default_detail = 'Sign-in is temporarily unavailable. Please retry shortly.'
+    default_code = 'login_unavailable'
 
 
 class LoginThrottle(SimpleRateThrottle):
@@ -152,9 +165,13 @@ class LoginThrottle(SimpleRateThrottle):
         bucket = int(now // self.duration)
         key = f'login:{type(self).__name__}:{hashlib.sha256(identity.encode()).hexdigest()}:{bucket}'
         self.retry_after = self.duration - now % self.duration
-        if cache.add(key, 1, timeout=self.duration + 1):
-            return True
-        return cache.incr(key) <= self.num_requests
+        try:
+            if cache.add(key, 1, timeout=self.duration + 1):
+                return True
+            return cache.incr(key) <= self.num_requests
+        except (RedisError, OSError):
+            # Fail closed without exposing cache hosts or credentials.
+            raise LoginUnavailable() from None
 
     def identity(self, request):
         return request.META.get('REMOTE_ADDR', 'unknown')
@@ -193,7 +210,7 @@ def sign_out(request):
 
 @api_view(['GET'])
 def state(request):
-    return Response(snapshot(request.user))
+    return Response(response_snapshot(request))
 
 
 @api_view(['POST'])
@@ -208,7 +225,7 @@ def delete_group(request, identifier):
             group.delete()
             Audit.objects.create(actor=request.user, action='Deleted recipient group')
     # Campaign enrollments retain their independent recipient snapshot.
-    return Response(snapshot(request.user))
+    return Response(response_snapshot(request))
 
 
 def save_sender(user, data):
@@ -256,6 +273,8 @@ def save_campaign(user, data):
     if status == 'Completed' and previous != 'Completed':
         raise ValidationError('Campaign completion is determined by the sending worker.')
     if previous != 'Draft':
+        if status in ['Running', 'Scheduled'] and campaign.senders.count() != sender_scope(user).filter(campaign=campaign, status='Ready').count():
+            raise PermissionDenied('Restore access to all selected sending mailboxes before resuming.')
         if status == 'Draft' or previous == 'Archived' and status != 'Archived':
             raise ValidationError('Launched campaigns cannot become drafts. Duplicate the campaign instead.')
         campaign.status = status
@@ -283,29 +302,28 @@ def save_campaign(user, data):
 
 @api_view(['POST'])
 def mutate(request):
-    if not isinstance(request.data, dict):
-        raise ValidationError('Expected a workspace change object.')
-    patch = request.data.get('patch', {})
-    if not isinstance(patch, dict) or set(patch) - {'senders', 'groups', 'templates', 'campaigns', 'accounts', 'suppression', 'draft', 'conversations'}:
-        raise ValidationError('Unsupported workspace change.')
-    for key, value in patch.items():
-        if key == 'draft':
-            if value is not None and not isinstance(value, dict):
-                raise ValidationError('Draft must be an object or null.')
-        elif not isinstance(value, list) or len(value) > 1000 or any(not isinstance(row, dict) for row in value):
-            raise ValidationError('Changes must contain lists of record objects, up to 1,000 per request.')
-        else:
-            for row in value:
-                validate_record(row)
+    serializer = MutationSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    patch = serializer.validated_data['patch']
     try:
         with transaction.atomic():
             # Serializes account administration and changes by this user.
-            list(User.objects.select_for_update().filter(Q(id=request.user.id) | Q(is_staff=True)).order_by('id'))
+            locks = Q(id=request.user.id) | (Q(is_staff=True) if patch.get('accounts') else Q(pk__in=[]))
+            locks |= Q(id__in=[int(row['id']) for row in patch.get('accounts', []) if str(row.get('id', '')).isdigit()])
+            list(User.objects.select_for_update().filter(locks).order_by('id'))
+            # Lock only touched records, in stable order, before checking their
+            # revisions. Cross-owner admin edits must not race an owner's save.
+            for field, model in [('senders', Sender), ('groups', Group), ('templates', Template), ('campaigns', Campaign), ('conversations', Enrollment)]:
+                identifiers = [row['id'] for row in patch.get(field, [])]
+                if identifiers:
+                    list(model.objects.select_for_update().filter(pk__in=identifiers).order_by('pk').values_list('pk', flat=True))
+            if 'ifMatch' in request.data:
+                check_preconditions(patch, serializer.validated_data['ifMatch'], revision_snapshot(request.user, patch))
             for data in patch.get('senders', []):
                 save_sender(request.user, data)
             for data in patch.get('groups', []):
                 identifier = check_id(data['id'])
-                group = Group.objects.filter(id=identifier).first()
+                group = Group.objects.select_for_update().filter(id=identifier).first()
                 if group and not request.user.is_staff and group.owner_id != request.user.id:
                     raise PermissionDenied()
                 if not str(data.get('name', '')).strip() or len(data['name']) > 150:
@@ -313,6 +331,7 @@ def mutate(request):
                 group = group or Group(id=identifier, owner=request.user)
                 group.name = data['name']
                 group.description = str(data.get('description', ''))[:300]
+                group.revision += 1
                 group.save()
                 if len(data.get('contacts', [])) > 50000:
                     raise ValidationError('Import at most 50,000 contacts at a time.')
@@ -342,6 +361,7 @@ def mutate(request):
             for data in patch.get('accounts', []):
                 require_admin(request.user)
                 account = User.objects.filter(pk=data.get('id')).first() if str(data.get('id', '')).isdigit() else None
+                before = {'admin': account.is_staff, 'active': account.is_active} if account else None
                 email = check_email(data['email'])
                 if User.objects.exclude(pk=account.pk if account else None).filter(username=email).exists():
                     raise ValidationError('This login email already exists.')
@@ -362,6 +382,7 @@ def mutate(request):
                     account.set_password(data['password'])
                 account.save()
                 account.senders.set(Sender.objects.filter(id__in=[check_id(x) for x in data.get('senderIds', [])]))
+                Audit.objects.create(actor=request.user, action='Updated account access', target_kind='account', target_id=str(account.pk), details={'before': before, 'after': {'admin': admin, 'active': active}, 'passwordChanged': bool(data.get('password'))})
             for data in patch.get('conversations', []):
                 enrollment = Enrollment.objects.filter(id=check_id(data['id'])).select_related('campaign').first()
                 if not enrollment or not request.user.is_staff and enrollment.campaign.owner_id != request.user.id:
@@ -373,9 +394,10 @@ def mutate(request):
             if 'draft' in patch:
                 Draft.objects.update_or_create(owner=request.user, defaults={'content': patch['draft']})
             Audit.objects.create(actor=request.user, action='Updated '+', '.join(patch.keys()))
+            result = response_snapshot(request)
     except (ValueError, TypeError, KeyError, DjangoValidationError) as exc:
         raise ValidationError(str(exc) if isinstance(exc, DjangoValidationError) else 'Invalid field value.')
-    return Response(snapshot(request.user))
+    return Response(result)
 
 
 @api_view(['POST'])
@@ -393,9 +415,11 @@ def test_sender(request, identifier):
             raise ValueError('Cannot open inbox')
         sender.status, sender.error = 'Ready', ''
         sender.save(update_fields=['status', 'error'])
+        Audit.objects.create(actor=request.user, action='Tested mailbox connection', target_kind='sender', target_id=str(sender.pk))
     except Exception:
         sender.status, sender.error = 'Not connected', 'Connection test failed. Check credentials, TLS ports, and the server allowlist.'
         sender.save(update_fields=['status', 'error'])
+        Audit.objects.create(actor=request.user, action='Tested mailbox connection', target_kind='sender', target_id=str(sender.pk), outcome='failure')
         return Response({'detail': sender.error}, status=400)
     finally:
         if outgoing:
@@ -405,11 +429,14 @@ def test_sender(request, identifier):
                 incoming.logout()
             except Exception:
                 pass
-    return Response(snapshot(request.user))
+    return Response(response_snapshot(request))
 
 
 @api_view(['POST'])
 def reply(request, identifier):
+    serializer = ReplySerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
     with transaction.atomic():
         enrollment = Enrollment.objects.select_for_update().select_related('campaign', 'sender').filter(id=identifier).first()
         if not enrollment or not request.user.is_staff and enrollment.campaign.owner_id != request.user.id:
@@ -421,17 +448,17 @@ def reply(request, identifier):
             raise ValidationError('No matched incoming reply exists.')
         if enrollment.sender.status != 'Ready' or Suppression.objects.filter(email=enrollment.email).exists():
             raise ValidationError('Sender unavailable or recipient suppressed.')
-        body = str(request.data.get('body', '')).strip()
+        body = data['body']
         if not body or len(body) > 100000:
             raise ValidationError('Enter a reply up to 100,000 characters.')
-        identifier = check_id(request.data.get('id'))
+        identifier = check_id(data['id'])
         if not Outbound.objects.filter(id=identifier).exists():
             index = min([0]+list(enrollment.outbound.values_list('step', flat=True)))-1
             Outbound.objects.create(id=identifier, enrollment=enrollment, step=index, is_reply=True,
-                                    subject=last.subject if last.subject.lower().startswith('re:') else 'Re: '+last.subject,
+                                    subject=(last.subject if last.subject.lower().startswith('re:') else 'Re: '+last.subject)[:998],
                                     body=body, due_at=timezone.now(), message_id=f'<{identifier}@{enrollment.sender.email.split("@")[1]}>', in_reply_to=last.message_id)
         Audit.objects.create(actor=request.user, action='Queued a conversation reply')
-    return Response(snapshot(request.user))
+    return Response(response_snapshot(request))
 
 
 @api_view(['GET', 'POST'])
@@ -456,3 +483,26 @@ def health(request):
     with connection.cursor() as cursor:
         cursor.execute('SELECT 1')
     return Response({'status': 'ok'})
+
+
+def response_snapshot(request):
+    if request.headers.get('X-Echo-Compact') == '1':
+        from .read_api import compact_state
+        return compact_state(request)
+    return snapshot(request.user)
+
+
+def revision_snapshot(user, patch):
+    selection = {field: [row.get('id', row.get('email')) for row in rows] for field, rows in patch.items() if field != 'draft'}
+    # Conversation preconditions require only their owning campaigns, never all history.
+    if selection.get('conversations'):
+        selection['campaigns'] = list(Enrollment.objects.filter(pk__in=selection['conversations']).values_list('campaign_id', flat=True))
+    result = snapshot(user, selection)['revisions']
+    if selection.get('conversations'):
+        from .concurrency import token
+        items = Enrollment.objects.filter(pk__in=selection['conversations'])
+        if not user.is_staff:
+            items = items.filter(campaign__owner=user)
+        for item in items:
+            result[f'conversations:{item.id}'] = token([{'id': str(item.id), 'unread': item.incoming.filter(unread=True).exists(), 'archived': not item.incoming.filter(archived=False).exists()}, None])
+    return result

@@ -1,0 +1,35 @@
+from rest_framework.decorators import api_view
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+from .audience import audience_summary
+from .scheduling import scheduled_start
+from .serializers import ids, Boolean, Zone, Start
+from rest_framework import serializers
+from django.utils import timezone
+
+
+class AudienceRequest(serializers.Serializer):
+    groupIds = ids()
+    senderIds = ids(required=False, default=list)
+    excludeRecent = Boolean(default=True)
+    timezone = Zone(max_length=100, default='UTC')
+    start = Start(allow_blank=True, default='')
+
+
+@api_view(['POST'])
+def preview_audience(request):
+    serializer = AudienceRequest(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    config = serializer.validated_data
+    start = scheduled_start(config)
+    if start and start <= timezone.now():
+        raise ValidationError('Choose a future time in the selected time zone, or clear it to start now.')
+    result = audience_summary(config, request.user)
+    result['startUtc'] = start.isoformat() if start else None
+    result['timezone'] = config['timezone']
+    from .api import sender_scope
+    result['senders'] = [
+        {'id': str(sender.pk), 'email': sender.email, 'status': sender.status, 'limit': sender.limit}
+        for sender in sender_scope(request.user).filter(pk__in=config['senderIds'], status='Ready').order_by('pk')
+    ]
+    return Response(result)

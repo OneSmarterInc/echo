@@ -28,7 +28,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12", cache: pip}
-      - run: pip install -r backend/requirements.txt
+      - run: pip install -r backend/requirements-dev.txt
+      - name: Python correctness lint
+        run: ruff check backend
+      - name: Format new validation modules
+        run: ruff format --check backend/mailroom/serializers.py backend/mailroom/test_validation.py backend/mailroom/test_plan.py backend/mailroom/test_security.py
+      - run: pip check
       - run: python backend/manage.py makemigrations --check --dry-run
       - run: python backend/manage.py test mailroom
       - run: python backend/manage.py check --deploy --fail-level WARNING
@@ -36,6 +41,21 @@ jobs:
           ECHO_DEBUG: "0"
           PUBLIC_URL: https://echo.example.com
           ALLOWED_HOSTS: echo.example.com
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pip-audit==2.10.1
+      - name: Audit pinned runtime dependencies
+        run: pip-audit -r backend/requirements.txt --no-deps --disable-pip --format json --output python-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-dependency-audit
+          path: python-audit.json
+          retention-days: 7
   containers:
     runs-on: ubuntu-latest
     steps:

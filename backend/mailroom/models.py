@@ -25,6 +25,7 @@ class Sender(models.Model):
 
 
 class Group(models.Model):
+    revision = models.PositiveBigIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     name = models.CharField(max_length=150)
@@ -120,6 +121,40 @@ class Draft(models.Model):
 
 
 class Audit(models.Model):
+    target_kind = models.CharField(max_length=40, blank=True)
+    target_id = models.CharField(max_length=64, blank=True)
+    outcome = models.CharField(max_length=20, default='success')
+    details = models.JSONField(default=dict)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     action = models.CharField(max_length=200)
     created = models.DateTimeField(auto_now_add=True)
+
+
+class MailboxSyncLease(models.Model):
+    sender = models.OneToOneField(Sender, on_delete=models.CASCADE, primary_key=True)
+    token = models.UUIDField(null=True)
+    expires_at = models.DateTimeField(null=True)
+
+
+class MailboxQuarantine(models.Model):
+    sender = models.ForeignKey(Sender, on_delete=models.CASCADE)
+    validity = models.CharField(max_length=40)
+    uid = models.PositiveBigIntegerField()
+    reason = models.CharField(max_length=200)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['sender', 'validity', 'uid'], name='unique_quarantined_uid')]
+
+
+class OperationalHeartbeat(models.Model):
+    name = models.CharField(max_length=40, primary_key=True)
+    seen_at = models.DateTimeField()
+
+
+class CampaignPreparation(models.Model):
+    campaign = models.OneToOneField(Campaign, on_delete=models.CASCADE, primary_key=True)
+    token = models.UUIDField(null=True)
+    expires_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=20, default='pending')
+    error = models.CharField(max_length=200, blank=True)

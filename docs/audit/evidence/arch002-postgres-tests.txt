@@ -1,0 +1,89 @@
+Creating test database for alias 'default' ('test_echo_arch002')...
+
+Found 38 test(s).
+Operations to perform:
+  Synchronize unmigrated apps: rest_framework
+  Apply all migrations: auth, contenttypes, mailroom, sessions
+Synchronizing apps without migrations:
+  Creating tables...
+    Running deferred SQL...
+Running migrations:
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+  Applying auth.0001_initial... OK
+  Applying auth.0002_alter_permission_name_max_length... OK
+  Applying auth.0003_alter_user_email_max_length... OK
+  Applying auth.0004_alter_user_username_opts... OK
+  Applying auth.0005_alter_user_last_login_null... OK
+  Applying auth.0006_require_contenttypes_0002... OK
+  Applying auth.0007_alter_validators_add_error_messages... OK
+  Applying auth.0008_alter_user_username_max_length... OK
+  Applying auth.0009_alter_user_last_name_max_length... OK
+  Applying auth.0010_alter_group_name_max_length... OK
+  Applying auth.0011_update_proxy_permissions... OK
+  Applying auth.0012_alter_user_first_name_max_length... OK
+  Applying mailroom.0001_initial... OK
+test_bulk_import_normalizes_and_updates_duplicates (mailroom.tests.MailroomTests.test_bulk_import_normalizes_and_updates_duplicates) ... ok
+test_cancelled_prefix_advances_across_candidate_batches (mailroom.tests.MailroomTests.test_cancelled_prefix_advances_across_candidate_batches) ... ok
+test_cannot_forge_connection_status (mailroom.tests.MailroomTests.test_cannot_forge_connection_status) ... Bad Request: /api/mutate/
+ok
+test_connection_window_revocation (mailroom.tests.MailroomTests.test_connection_window_revocation) ... ok
+test_credentials_encrypted_and_omitted (mailroom.tests.MailroomTests.test_credentials_encrypted_and_omitted) ... ok
+test_daily_cap_prevents_dispatch (mailroom.tests.MailroomTests.test_daily_cap_prevents_dispatch) ... ok
+test_forged_counts_are_not_saved (mailroom.tests.MailroomTests.test_forged_counts_are_not_saved) ... ok
+test_group_delete_preserves_campaign_history_and_opt_out (mailroom.tests.MailroomTests.test_group_delete_preserves_campaign_history_and_opt_out) ... Forbidden: /api/groups/ec63e6fd-e451-4afd-b2c9-d10cff0e2bfb/delete/
+ok
+test_html_sanitized_and_inlined (mailroom.tests.MailroomTests.test_html_sanitized_and_inlined) ... ok
+test_inactive_owner_blocks_sending (mailroom.tests.MailroomTests.test_inactive_owner_blocks_sending) ... ok
+test_ineligible_backlog_does_not_starve_active_jobs (mailroom.tests.MailroomTests.test_ineligible_backlog_does_not_starve_active_jobs) ... ok
+test_inflight_mailbox_prevents_second_submission (mailroom.tests.MailroomTests.test_inflight_mailbox_prevents_second_submission) ... ok
+test_last_admin_protected (mailroom.tests.MailroomTests.test_last_admin_protected) ... Bad Request: /api/mutate/
+ok
+test_launch_suppression_and_deduplication (mailroom.tests.MailroomTests.test_launch_suppression_and_deduplication) ... ok
+test_login_limits_apply_to_authenticated_and_anonymous (mailroom.tests.MailroomTests.test_login_limits_apply_to_authenticated_and_anonymous) ... ok
+test_login_requires_csrf (mailroom.tests.MailroomTests.test_login_requires_csrf) ... Forbidden (CSRF cookie not set.): /api/login/
+ok
+test_malformed_nested_records_return_400_without_writes (mailroom.tests.MailroomTests.test_malformed_nested_records_return_400_without_writes) ... Bad Request: /api/mutate/
+Bad Request: /api/mutate/
+Bad Request: /api/mutate/
+Bad Request: /api/mutate/
+Bad Request: /api/mutate/
+ok
+test_matching_delivery_report_is_unverified (mailroom.tests.MailroomTests.test_matching_delivery_report_is_unverified) ... ok
+test_paused_campaign_prevents_dispatch (mailroom.tests.MailroomTests.test_paused_campaign_prevents_dispatch) ... ok
+test_private_host_rejected (mailroom.tests.MailroomTests.test_private_host_rejected) ... ok
+test_reply_endpoint_is_idempotent (mailroom.tests.MailroomTests.test_reply_endpoint_is_idempotent) ... ok
+test_reply_matching_and_deduplication (mailroom.tests.MailroomTests.test_reply_matching_and_deduplication) ... ok
+test_secure_cookie_login_logout_with_trusted_https_proxy (mailroom.tests.MailroomTests.test_secure_cookie_login_logout_with_trusted_https_proxy) ... ok
+test_sending_accepts_and_schedules_followup (mailroom.tests.MailroomTests.test_sending_accepts_and_schedules_followup) ... ok
+test_suppression_disclosure_and_write_are_restricted (mailroom.tests.MailroomTests.test_suppression_disclosure_and_write_are_restricted) ... Forbidden: /api/mutate/
+ok
+test_timezone_window (mailroom.tests.MailroomTests.test_timezone_window) ... ok
+test_unauthenticated_denied (mailroom.tests.MailroomTests.test_unauthenticated_denied) ... Forbidden: /api/state/
+ok
+test_uncertain_submission_never_retried (mailroom.tests.MailroomTests.test_uncertain_submission_never_retried) ... Mail transport failed for outbound 64369eb5-2f6f-4593-80e5-73f131c04fd8, status uncertain
+ok
+test_unrelated_message_not_imported (mailroom.tests.MailroomTests.test_unrelated_message_not_imported) ... ok
+test_unsubscribe_get_safe_post_suppresses (mailroom.tests.MailroomTests.test_unsubscribe_get_safe_post_suppresses) ... ok
+test_user_scope_and_admin_denial (mailroom.tests.MailroomTests.test_user_scope_and_admin_denial) ... Forbidden: /api/mutate/
+ok
+test_new_record_precondition_prevents_accidental_upsert (mailroom.tests.OptimisticEditTests.test_new_record_precondition_prevents_accidental_upsert) ... Conflict: /api/mutate/
+ok
+test_preconditions_are_per_record_and_legacy_clients_still_work (mailroom.tests.OptimisticEditTests.test_preconditions_are_per_record_and_legacy_clients_still_work) ... Bad Request: /api/mutate/
+ok
+test_secret_changes_invalidate_tokens_but_polling_does_not (mailroom.tests.OptimisticEditTests.test_secret_changes_invalidate_tokens_but_polling_does_not) ... ok
+test_stale_tab_cannot_overwrite_draft_or_partially_write (mailroom.tests.OptimisticEditTests.test_stale_tab_cannot_overwrite_draft_or_partially_write) ... Conflict: /api/mutate/
+ok
+test_concurrent_tab_edits_only_accept_one_precondition (mailroom.tests.ConcurrentDeliveryTests.test_concurrent_tab_edits_only_accept_one_precondition) ... Conflict: /api/mutate/
+ok
+test_login_counters_are_atomic_across_callers (mailroom.tests.ConcurrentDeliveryTests.test_login_counters_are_atomic_across_callers) ... ok
+test_two_workers_cannot_submit_same_mailbox_concurrently (mailroom.tests.ConcurrentDeliveryTests.test_two_workers_cannot_submit_same_mailbox_concurrently) ... ok
+
+----------------------------------------------------------------------
+Ran 38 tests in 66.552s
+
+OK
+Destroying test database for alias 'default' ('test_echo_arch002')...
+
+  Applying sessions.0001_initial... OK
+System check identified no issues (0 silenced).

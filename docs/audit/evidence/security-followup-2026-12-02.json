@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-02",
+  "backend_tests": 82,
+  "passed": 82,
+  "failed": 0,
+  "seconds": 16.845,
+  "new_security_test_methods": 8,
+  "postgres": "17.12",
+  "redis": "7.4.12",
+  "source_manifest_sha256": "fb7aa29c5b4fb165fe0b727036525d8ea66172ea3ee17a624a8335860af57573",
+  "provider_calls": false,
+  "production_access": false,
+  "deployment": "not performed",
+  "report": "docs/SECURITY_REVIEW_FOLLOWUP_2026-12-02.md"
+}

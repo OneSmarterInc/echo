@@ -37,6 +37,7 @@ DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql',
 if TESTING:
     DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3',
                             'NAME': BASE_DIR / 'test-local.sqlite3'}}
+DATABASES['default']['TEST'] = {'NAME': os.getenv('ECHO_TEST_DATABASE', 'test_echo')} if not TESTING else {}
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 12}},
@@ -55,7 +56,8 @@ CELERY_BROKER_URL = REDIS_URL
 CELERY_TASK_IGNORE_RESULT = True
 CELERY_TASK_TIME_LIMIT = 120
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
-CELERY_BEAT_SCHEDULE = {'dispatch': {'task': 'mailroom.tasks.dispatch', 'schedule': 10.0},
+CELERY_BEAT_SCHEDULE = {'expired-sessions': {'task': 'mailroom.tasks.cleanup_expired_sessions', 'schedule': 86400.0},
+                        'dispatch': {'task': 'mailroom.tasks.dispatch', 'schedule': 10.0},
                         'sync': {'task': 'mailroom.tasks.sync_all', 'schedule': 60.0}}
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'

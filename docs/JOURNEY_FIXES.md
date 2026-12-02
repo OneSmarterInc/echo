@@ -1,5 +1,9 @@
 # Critical journey fixes — 2026-12-02
 
+Later local follow-up: [ARCH-002 edit concurrency](ARCH002_EDIT_CONCURRENCY.md)
+adds token-aware cross-client conflict protection and lifecycle safeguards;
+the original verification and limitations below describe the earlier patch.
+
 ## Implemented
 
 - SEC-001: Login attempt counters apply to authenticated and anonymous callers, with atomic shared-cache budgets for both normalized target account and remote peer address. Spoofed forwarding headers cannot reset the budget.

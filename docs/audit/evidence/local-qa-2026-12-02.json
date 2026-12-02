@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-02",
+  "scope": "local synthetic QA; frozen backend source plus recorded browser runs",
+  "backend_tests": {
+    "passed": 62,
+    "failed": 0,
+    "seconds": 15.182,
+    "database": "PostgreSQL 17.12",
+    "cache": "Redis 7.4.12",
+    "source_manifest_sha256": "4eb2055f75d4de1bfd8dda7b4797f3e46ca0bb2e7065a2246006eb823a5898ee"
+  },
+  "frontend_tests": {
+    "unit_component_api_passed": 22,
+    "fixture_browser_passed": 9,
+    "live_two_tab_postgresql_passed": 1
+  },
+  "proxy_redaction": "passed: Gunicorn, Nginx, Caddy, upstream outage",
+  "frontend_format_final": "passed",
+  "benchmarks": [
+    {
+      "case": "legacy_snapshot",
+      "contacts": 1000,
+      "samples": 3,
+      "p50_ms": 11.77,
+      "p95_nearest_rank_ms": 14.64,
+      "bytes": 104357,
+      "queries": 10,
+      "process_peak_rss_kib": 103556
+    },
+    {
+      "case": "compact_state",
+      "contacts": 1000,
+      "samples": 3,
+      "p50_ms": 23.53,
+      "p95_nearest_rank_ms": 29.27,
+      "bytes": 1922,
+      "queries": 25,
+      "process_peak_rss_kib": 103684
+    },
+    {
+      "case": "legacy_snapshot",
+      "contacts": 10000,
+      "samples": 3,
+      "p50_ms": 102.23,
+      "p95_nearest_rank_ms": 103.09,
+      "bytes": 1040357,
+      "queries": 10,
+      "process_peak_rss_kib": 123364
+    },
+    {
+      "case": "compact_state",
+      "contacts": 10000,
+      "samples": 3,
+      "p50_ms": 23.73,
+      "p95_nearest_rank_ms": 25.31,
+      "bytes": 1923,
+      "queries": 25,
+      "process_peak_rss_kib": 123364
+    },
+    {
+      "case": "legacy_snapshot",
+      "contacts": 50000,
+      "samples": 3,
+      "p50_ms": 505.49,
+      "p95_nearest_rank_ms": 542.74,
+      "bytes": 5240357,
+      "queries": 10,
+      "process_peak_rss_kib": 173472
+    },
+    {
+      "case": "compact_state",
+      "contacts": 50000,
+      "samples": 3,
+      "p50_ms": 36.12,
+      "p95_nearest_rank_ms": 37.85,
+      "bytes": 1923,
+      "queries": 25,
+      "process_peak_rss_kib": 173472
+    }
+  ],
+  "coverage": "not measured",
+  "hosted_ci": "not run",
+  "deployment": "not performed",
+  "remaining_cases": "See QA_LOCAL_EXECUTION_2026-12-02.md; passing counts are not full-plan completion"
+}

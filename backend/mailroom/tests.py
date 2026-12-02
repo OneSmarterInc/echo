@@ -306,8 +306,11 @@ To: recipient@example.com
                 self.assertEqual(job.status, 'cancelled')
 
     def test_ineligible_backlog_does_not_starve_active_jobs(self):
-        for blocked in ['Paused', 'Archived', 'outside-window']:
-            with self.subTest(blocked=blocked):
+        from itertools import product
+
+        cases = product(['Paused', 'Archived', 'outside-window'], [100, 101], [False, True])
+        for blocked, count, is_reply in cases:
+            with self.subTest(blocked=blocked, count=count, is_reply=is_reply):
                 Outbound.objects.all().delete()
                 Enrollment.objects.all().delete()
                 self.sender.next_send_at = None
@@ -315,20 +318,63 @@ To: recipient@example.com
                 self.campaign.status = 'Running' if blocked == 'outside-window' else blocked
                 self.campaign.config = {**self.config, 'windowStart': '00:00', 'windowEnd': '00:01'}
                 self.campaign.save()
-                enrollment = Enrollment.objects.create(campaign=self.campaign, sender=self.sender, email='paused@example.com')
                 now = timezone.now().replace(hour=12)
+                enrollments = Enrollment.objects.bulk_create([
+                    Enrollment(campaign=self.campaign, sender=self.sender, email=f'paused-{i}@example.com')
+                    for i in range(count)
+                ])
                 Outbound.objects.bulk_create([
-                    Outbound(enrollment=enrollment, step=i, message_id=f'<paused-{i}@example.com>', due_at=now-timedelta(hours=1), subject='Hi', body='Hello')
-                    for i in range(101)])
+                    Outbound(enrollment=enrollment, message_id=f'<paused-{i}@example.com>', due_at=now-timedelta(hours=1), subject='Hi', body='Hello')
+                    for i, enrollment in enumerate(enrollments)])
                 active = Campaign.objects.create(owner=self.admin, name='Active', status='Running', config=self.config)
                 active.senders.add(self.sender)
-                target = Enrollment.objects.create(campaign=active, sender=self.sender, email='active@example.com')
-                job = Outbound.objects.create(enrollment=target, message_id='<active@example.com>', due_at=now, subject='Hi', body='Hello')
+                target = Enrollment.objects.create(
+                    campaign=self.campaign if is_reply else active,
+                    sender=self.sender, email='active@example.com', stopped=is_reply,
+                )
+                job = Outbound.objects.create(enrollment=target, message_id='<active@example.com>', due_at=now, subject='Hi', body='Hello', is_reply=is_reply, step=-1 if is_reply else 0)
                 with patch('mailroom.tasks.smtp') as connect, patch('mailroom.tasks.timezone.now', return_value=now):
                     connect.return_value.send_message.return_value = {}
                     send_one(self.sender.id)
                 job.refresh_from_db()
                 self.assertEqual(job.status, 'accepted')
+                connect.return_value.send_message.assert_called_once()
+                self.assertEqual(Outbound.objects.filter(enrollment__in=enrollments, status='queued').count(), count)
+
+    @patch('mailroom.tasks.smtp')
+    def test_cancelled_prefix_advances_across_candidate_batches(self, connect):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        now = timezone.now().replace(hour=12)
+        due = now - timedelta(hours=1)
+        enrollments = Enrollment.objects.bulk_create([
+            Enrollment(campaign=self.campaign, sender=self.sender,
+                       email=f'stopped-{i}@example.com', stopped=True)
+            for i in range(101)
+        ])
+        Outbound.objects.bulk_create([
+            Outbound(id=uuid.UUID(int=i + 1), enrollment=enrollment,
+                     message_id=f'<stopped-{i}@example.com>', due_at=due,
+                     subject='Hi', body='Hello')
+            for i, enrollment in enumerate(enrollments)
+        ])
+        target = Enrollment.objects.create(campaign=self.campaign, sender=self.sender,
+                                            email='eligible@example.com')
+        job = Outbound.objects.create(
+            id=uuid.UUID(int=102), enrollment=target,
+            message_id='<eligible@example.com>', due_at=due, subject='Hi', body='Hello',
+        )
+        connect.return_value.send_message.return_value = {}
+        with patch('mailroom.tasks.timezone.now', return_value=now), CaptureQueriesContext(connection) as queries:
+            send_one(self.sender.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'accepted')
+        self.assertEqual(Outbound.objects.filter(status='cancelled').count(), 101)
+        pages = [q['sql'] for q in queries if 'ORDER BY "mailroom_outbound"."due_at"' in q['sql']]
+        self.assertEqual(len(pages), 2)
+        self.assertTrue(all('LIMIT 100' in sql for sql in pages))
+        connect.return_value.send_message.assert_called_once()
 
     def test_malformed_nested_records_return_400_without_writes(self):
         for patch_data in [
@@ -381,6 +427,50 @@ To: recipient@example.com
         self.assertFalse(client.get('/api/session/', **headers).json()['authenticated'])
 
 
+class OptimisticEditTests(TestCase):
+    setUp = MailroomTests.setUp
+
+    def test_stale_tab_cannot_overwrite_draft_or_partially_write(self):
+        before = self.client.get('/api/state/').json()['revisions']
+        payload = {'patch': {'draft': {'name': 'First tab'}}, 'ifMatch': {'draft': before['draft']}}
+        first = self.client.post('/api/mutate/', payload, format='json')
+        self.assertEqual(first.status_code, 200)
+        payload['patch']['draft'] = {'name': 'Stale tab'}
+        payload['patch']['groups'] = [{'id': str(uuid.uuid4()), 'name': 'Must roll back'}]
+        payload['ifMatch'][f"groups:{payload['patch']['groups'][0]['id']}"] = None
+        self.assertEqual(self.client.post('/api/mutate/', payload, format='json').status_code, 409)
+        state = self.client.get('/api/state/').json()
+        self.assertEqual(state['draft']['name'], 'First tab')
+        self.assertEqual(Group.objects.count(), 1)
+
+    def test_preconditions_are_per_record_and_legacy_clients_still_work(self):
+        before = self.client.get('/api/state/').json()
+        self.assertEqual(self.client.post('/api/mutate/', {'patch': {'draft': {'name': 'Other edit'}}}, format='json').status_code, 200)
+        row = {**before['groups'][0], 'name': 'New group name'}
+        key = f'groups:{self.group.pk}'
+        response = self.client.post('/api/mutate/', {'patch': {'groups': [row]}, 'ifMatch': {key: before['revisions'][key]}}, format='json')
+        self.assertEqual(response.status_code, 200)
+        missing = self.client.post('/api/mutate/', {'patch': {'groups': [row]}, 'ifMatch': {}}, format='json')
+        self.assertEqual(missing.status_code, 400)
+
+    def test_secret_changes_invalidate_tokens_but_polling_does_not(self):
+        before = self.client.get('/api/state/').json()
+        key = f'senders:{self.sender.pk}'
+        Sender.objects.filter(pk=self.sender.pk).update(last_sync=timezone.now(), error='Transient')
+        self.assertEqual(self.client.get('/api/state/').json()['revisions'][key], before['revisions'][key])
+        Sender.objects.filter(pk=self.sender.pk).update(credential=encrypt('changed-test-secret'))
+        after = self.client.get('/api/state/').json()
+        self.assertNotEqual(after['revisions'][key], before['revisions'][key])
+        self.assertNotIn('changed-test-secret', str(after))
+
+    def test_new_record_precondition_prevents_accidental_upsert(self):
+        identifier = str(uuid.uuid4())
+        payload = {'patch': {'groups': [{'id': identifier, 'name': 'First'}]}, 'ifMatch': {f'groups:{identifier}': None}}
+        self.assertEqual(self.client.post('/api/mutate/', payload, format='json').status_code, 200)
+        payload['patch']['groups'][0]['name'] = 'Collision'
+        self.assertEqual(self.client.post('/api/mutate/', payload, format='json').status_code, 409)
+
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from django.db import close_old_connections, connection, connections
@@ -389,6 +479,27 @@ from django.test import TransactionTestCase
 
 class ConcurrentDeliveryTests(TransactionTestCase):
     setUp = MailroomTests.setUp
+
+    def test_concurrent_tab_edits_only_accept_one_precondition(self):
+        if connection.vendor != 'postgresql':
+            self.skipTest('Requires PostgreSQL row locks')
+        from threading import Barrier
+        revision = self.client.get('/api/state/').json()['revisions']['draft']
+        ready = Barrier(2)
+        def edit(name):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(self.admin)
+                ready.wait(timeout=10)
+                return client.post('/api/mutate/', {
+                    'patch': {'draft': {'name': name}}, 'ifMatch': {'draft': revision},
+                }, format='json').status_code
+            finally:
+                connections.close_all()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(edit, ['Tab A', 'Tab B']))
+        self.assertEqual(sorted(results), [200, 409])
 
     def test_two_workers_cannot_submit_same_mailbox_concurrently(self):
         if connection.vendor != 'postgresql':

@@ -1,10 +1,12 @@
 import logging
 import re
 import smtplib
-from datetime import timedelta
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
+from uuid import UUID
 
 from celery import shared_task
 from django.db import transaction
@@ -12,23 +14,61 @@ from django.db.models import Q
 from django.utils import timezone
 from .models import Sender, Campaign, Enrollment, Outbound, Incoming, Suppression
 from .services import allowed_time, make_outbound
-from .transport import smtp, imap, build_message
+from .transport import smtp, build_message
+from .transport import imap as imap
 
 logger = logging.getLogger(__name__)
 
 
+def queued_candidates(
+    sender: Sender, campaign_ids: list[UUID], now: datetime,
+) -> Iterator[Outbound]:
+    """Walk due candidates in bounded, locked batches without revisiting a prefix.
+
+    Called inside the sender reservation transaction. The UUID tie-breaker makes
+    the cursor stable when several jobs have the same due time.
+    """
+    candidates = Outbound.objects.select_for_update(skip_locked=True).filter(
+        enrollment__sender=sender, status='queued', due_at__lte=now,
+    ).filter(
+        Q(is_reply=True) | Q(enrollment__campaign_id__in=campaign_ids),
+    ).select_related('enrollment__campaign__owner', 'enrollment__sender')
+    cursor = None
+    while True:
+        page = candidates
+        if cursor is not None:
+            due_at, identifier = cursor
+            page = page.filter(
+                Q(due_at__gt=due_at) | Q(due_at=due_at, id__gt=identifier),
+            )
+        batch = list(page.order_by('due_at', 'id')[:100])
+        if not batch:
+            return
+        cursor = (batch[-1].due_at, batch[-1].id)
+        yield from batch
+        if len(batch) < 100:
+            return
+
+
 @shared_task
 def dispatch():
+    from .models import OperationalHeartbeat
+    OperationalHeartbeat.objects.update_or_create(name='sending-dispatch', defaults={'seen_at': timezone.now()})
+    from .models import CampaignPreparation
+    from .preparation import prepare_campaign
+    for campaign_id in CampaignPreparation.objects.filter(status='pending').values_list('campaign_id', flat=True).iterator():
+        prepare_campaign.delay(str(campaign_id))
     # A process death after submission never causes an automatic duplicate.
     Outbound.objects.filter(status='sending', attempted_at__lt=timezone.now()-timedelta(minutes=5)).update(status='uncertain', error='Submission interrupted. Review provider records before retrying.')
     for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True):
-        send_one(sender_id)
+        send_one.delay(str(sender_id))
     for campaign in Campaign.objects.filter(status__in=['Running', 'Scheduled']):
         jobs = Outbound.objects.filter(enrollment__campaign=campaign, is_reply=False)
-        if jobs.exists() and not jobs.filter(status__in=['queued', 'sending', 'uncertain']).exists():
+        if jobs.exists() and not jobs.filter(status__in=['queued', 'sending', 'uncertain', 'preparing', 'prepared']).exists():
             Campaign.objects.filter(id=campaign.id, status__in=['Running', 'Scheduled']).update(status='Completed')
 
 
+@shared_task
 def send_one(sender_id):
     # Serialize every campaign and manual reply sharing this mailbox.
     with transaction.atomic():
@@ -41,14 +81,12 @@ def send_one(sender_id):
         used = Outbound.objects.filter(enrollment__sender=sender, attempted_at__gte=day).exclude(status='queued').count()
         if used >= sender.limit:
             return
+        now = timezone.now()
         eligible_campaigns = [c.id for c in Campaign.objects.filter(
             status__in=['Running', 'Scheduled'], senders=sender
-        ) if allowed_time(c.config, timezone.now())]
-        candidates = Outbound.objects.select_for_update(skip_locked=True).filter(
-            enrollment__sender=sender, status='queued', due_at__lte=timezone.now()
-        ).filter(Q(is_reply=True) | Q(enrollment__campaign_id__in=eligible_campaigns)).select_related('enrollment__campaign__owner', 'enrollment__sender').order_by('due_at', 'id')
+        ) if allowed_time(c.config, now)]
         job = None
-        for item in candidates:
+        for item in queued_candidates(sender, eligible_campaigns, now):
             enrollment = item.enrollment
             owner = enrollment.campaign.owner
             if not owner.is_active or (not owner.is_staff and not sender.users.filter(pk=owner.id).exists()):
@@ -87,6 +125,9 @@ def send_one(sender_id):
         if not permitted or job.status != 'sending' or sender.status != 'Ready' or Suppression.objects.filter(email=job.enrollment.email).exists() or (not job.is_reply and (job.enrollment.stopped or job.enrollment.campaign.status not in ['Running', 'Scheduled'])):
             job.status = 'cancelled'
             job.error = 'Sending permission or campaign availability changed before submission.'
+        elif not job.is_reply and not allowed_time(job.enrollment.campaign.config, timezone.now()):
+            job.status = 'queued'
+            job.error = 'Sending window closed before submission; waiting for the next window.'
         else:
             message = build_message(job)
             submitted = True
@@ -180,54 +221,19 @@ def consume_message(sender, raw):
 
 @shared_task
 def sync_all():
-    for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True):
-        sync_sender(sender_id)
+    from .models import OperationalHeartbeat
+    OperationalHeartbeat.objects.update_or_create(name='mailbox-dispatch', defaults={'seen_at': timezone.now()})
+    for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True).iterator():
+        sync_sender.delay(str(sender_id))
 
 
+@shared_task
 def sync_sender(sender_id):
-    with transaction.atomic():
-        sender = Sender.objects.select_for_update(skip_locked=True).filter(id=sender_id, status='Ready').first()
-        if not sender:
-            return
-        client = None
-        try:
-            client = imap(sender)
-            status, _ = client.select('INBOX', readonly=True)
-            if status != 'OK':
-                raise ValueError('INBOX unavailable')
-            validity = (client.response('UIDVALIDITY')[1] or [b''])[0].decode()
-            if sender.uid_validity != validity:
-                sender.sync_uid = 0
-                sender.uid_validity = validity
-            status, result = client.uid('search', None, f'UID {sender.sync_uid+1}:*')
-            if status != 'OK':
-                raise ValueError('Search failed')
-            ids = [int(x) for x in result[0].split() if int(x) > sender.sync_uid][:100]
-            for uid in ids:
-                status, size_result = client.uid('fetch', str(uid), '(RFC822.SIZE)')
-                size_match = re.search(rb'RFC822.SIZE (\d+)', b' '.join(x for x in size_result if isinstance(x, bytes)))
-                if status != 'OK' or not size_match:
-                    raise ValueError('Message size unavailable; retry without advancing cursor')
-                if int(size_match[1]) > 5*1024*1024:
-                    logger.warning('Skipped oversized message for sender %s UID %s', sender.id, uid)
-                    sender.sync_uid = uid
-                    continue
-                status, result = client.uid('fetch', str(uid), '(BODY.PEEK[])')
-                if status != 'OK':
-                    break
-                for item in result:
-                    if isinstance(item, tuple):
-                        consume_message(sender, item[1])
-                sender.sync_uid = uid
-            sender.last_sync = timezone.now()
-            sender.error = ''
-            sender.save()
-        except Exception:
-            Sender.objects.filter(id=sender_id).update(error='Incoming sync failed. Check connection settings.')
-            logger.warning('Incoming sync failed for sender %s', sender_id)
-        finally:
-            if client:
-                try:
-                    client.logout()
-                except Exception:
-                    pass
+    from .mailbox_sync import poll_mailbox
+    poll_mailbox(sender_id)
+
+
+@shared_task
+def cleanup_expired_sessions():
+    from django.contrib.sessions.models import Session
+    Session.objects.filter(expire_date__lt=timezone.now()).delete()

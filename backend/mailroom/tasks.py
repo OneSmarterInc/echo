@@ -108,7 +108,8 @@ def send_one(sender_id):
         job.attempts += 1
         job.attempted_at = timezone.now()
         job.save(update_fields=['status', 'attempts', 'attempted_at'])
-        sender.next_send_at = timezone.now() + timedelta(seconds=max(30, int(job.enrollment.campaign.config.get('interval', 90))))
+        from .services import sending_pause
+        sender.next_send_at = timezone.now() + timedelta(seconds=sending_pause(job.enrollment.campaign.config))
         sender.save(update_fields=['next_send_at'])
     # Commit 'sending' before network I/O; all other workers respect the reservation.
     client = None

@@ -288,7 +288,8 @@ def save_campaign(user, data):
     if owned(Group.objects.all(), user).filter(id__in=group_ids).count() != len(set(group_ids)):
         raise PermissionDenied('Recipient group access denied.')
     config = {k: data.get(k) for k in ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval']}
-    validate_config(config)
+    config.update({key: data[key] for key in ['sendingDays', 'randomizeInterval', 'intervalMax'] if key in data})
+    config = validate_config(config)
     name = str(data.get('name', '')).strip()
     if not name or len(name) > 150:
         raise ValidationError('Campaign name is required, up to 150 characters.')

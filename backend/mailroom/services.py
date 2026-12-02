@@ -1,4 +1,5 @@
 import uuid
+import secrets
 from zoneinfo import ZoneInfo
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
@@ -21,7 +22,16 @@ def start_time(config):
 
 def allowed_time(config, now):
     local = now.astimezone(ZoneInfo(config['timezone']))
-    return (not config.get('weekdays', True) or local.weekday() < 5) and config['windowStart'] <= local.strftime('%H:%M') < config['windowEnd']
+    days = range(5) if config.get('weekdays', True) else config.get('sendingDays', range(7))
+    return local.weekday() in days and config['windowStart'] <= local.strftime('%H:%M') < config['windowEnd']
+
+
+def sending_pause(config):
+    minimum = max(30, int(config.get('interval', 90)))
+    if not config.get('randomizeInterval', False):
+        return minimum
+    maximum = max(minimum, int(config.get('intervalMax', minimum)))
+    return minimum + secrets.randbelow(maximum - minimum + 1)
 
 
 def make_outbound(enrollment, index, due):

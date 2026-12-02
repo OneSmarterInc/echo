@@ -105,7 +105,27 @@ class StepSerializer(DesignSerializer):
         return value
 
 
-class ConfigSerializer(serializers.Serializer):
+def validate_sending_options(attrs):
+    days = attrs.get('sendingDays')
+    if days is not None and len(set(days)) != len(days):
+        raise serializers.ValidationError({'sendingDays': 'Choose each day only once.'})
+    if attrs.get('randomizeInterval'):
+        if 'intervalMax' not in attrs or attrs['intervalMax'] < attrs.get('interval', 90):
+            raise serializers.ValidationError(
+                {'intervalMax': 'Maximum pause must be at least the minimum pause.'}
+            )
+    return attrs
+
+
+class SendingOptionsSerializer(serializers.Serializer):
+    sendingDays = serializers.ListField(
+        child=Integer(min_value=0, max_value=6), min_length=1, max_length=7, required=False
+    )
+    randomizeInterval = Boolean(required=False)
+    intervalMax = Integer(min_value=30, max_value=86400, required=False)
+
+
+class ConfigSerializer(SendingOptionsSerializer):
     groupIds = ids(required=False)
     steps = serializers.ListField(child=StepSerializer(), min_length=1, max_length=20)
     timezone = Zone(max_length=100)
@@ -117,6 +137,7 @@ class ConfigSerializer(serializers.Serializer):
     start = Start(allow_blank=True, default='')
 
     def validate(self, attrs):
+        validate_sending_options(attrs)
         if attrs['windowStart'] >= attrs['windowEnd']:
             raise serializers.ValidationError({'windowEnd': 'Must be after the start time.'})
         errors = {}
@@ -193,7 +214,7 @@ class AccountSerializer(serializers.Serializer):
     password = Text(max_length=4096, trim_whitespace=False, allow_blank=True, required=False)
 
 
-class CampaignSerializer(serializers.Serializer):
+class CampaignSerializer(SendingOptionsSerializer):
     id = Identifier()
     name = Text(max_length=150, allow_blank=True, required=False)
     status = serializers.ChoiceField(
@@ -213,6 +234,7 @@ class CampaignSerializer(serializers.Serializer):
     start = Start(allow_blank=True, required=False)
 
     def validate(self, attrs):
+        validate_sending_options(attrs)
         if (
             all(key in attrs for key in ['windowStart', 'windowEnd'])
             and attrs['windowStart'] >= attrs['windowEnd']

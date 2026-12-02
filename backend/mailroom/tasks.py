@@ -105,9 +105,10 @@ def send_one(sender_id):
         if not job:
             return
         job.status = 'sending'
+        job.read_receipt_requested = not job.is_reply and job.enrollment.campaign.config.get('requestReadReceipt', False)
         job.attempts += 1
         job.attempted_at = timezone.now()
-        job.save(update_fields=['status', 'attempts', 'attempted_at'])
+        job.save(update_fields=['status', 'attempts', 'attempted_at', 'read_receipt_requested'])
         from .services import sending_pause
         sender.next_send_at = timezone.now() + timedelta(seconds=sending_pause(job.enrollment.campaign.config))
         sender.save(update_fields=['next_send_at'])
@@ -179,6 +180,8 @@ def consume_message(sender, raw):
     references = re.findall(r'<[^<>\s]+>', str(message.get('In-Reply-To', ''))+' '+str(message.get('References', '')))
     # Correlation is not authentication. Keep reports separate from verified outcomes.
     if message.get_content_type() == 'multipart/report':
+        from .receipts import consume_read_receipt
+        consume_read_receipt(sender, message)
         original_ids = []
         for part in message.walk():
             if part.get_content_type() in ['message/rfc822', 'text/rfc822-headers']:

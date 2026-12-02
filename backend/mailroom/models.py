@@ -86,6 +86,8 @@ class Outbound(models.Model):
     body = models.TextField()
     html = models.TextField(blank=True)
     sent_at = models.DateTimeField(null=True)
+    read_receipt_requested = models.BooleanField(default=False)
+    read_receipt_at = models.DateTimeField(null=True, blank=True)
     attempted_at = models.DateTimeField(null=True)
     attempts = models.PositiveIntegerField(default=0)
     error = models.CharField(max_length=200, blank=True)

@@ -85,6 +85,8 @@ def build_message(outbound):
     msg['To'] = enrollment.email
     msg['Subject'] = outbound.subject
     msg['Message-ID'] = outbound.message_id
+    if outbound.read_receipt_requested and not outbound.is_reply:
+        msg['Disposition-Notification-To'] = sender.email
     if outbound.in_reply_to:
         msg['In-Reply-To'] = outbound.in_reply_to
         msg['References'] = outbound.in_reply_to

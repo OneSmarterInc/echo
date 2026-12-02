@@ -120,6 +120,7 @@ def validate_sending_options(attrs):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    requestReadReceipt = Boolean(required=False)
     sendingDays = serializers.ListField(
         child=Integer(min_value=0, max_value=6), min_length=1, max_length=7, required=False
     )

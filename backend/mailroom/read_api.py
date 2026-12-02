@@ -3,7 +3,7 @@ import csv
 import io
 import json
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Exists, OuterRef, Q, Max
+from django.db.models import Count, Exists, OuterRef, Q, Max, Prefetch
 from django.db.models.functions import ExtractHour
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
@@ -100,7 +100,7 @@ def compact_state(request, pages=None):
                         'contacts': [], 'contactCount': g.contact_count} for g in rows['groups']]
     ids = [c.pk for c in rows['campaigns']]
     job_counts = {row['enrollment__campaign_id']: row for row in Outbound.objects.filter(enrollment__campaign_id__in=ids).values('enrollment__campaign_id').annotate(
-        accepted=Count('id', filter=Q(status='accepted')), confirmed=Count('id', filter=Q(status='accepted', delivery='confirmed')),
+        deliveryReported=Count('id', filter=Q(status='accepted', delivery='reported')), bounceReported=Count('id', filter=Q(status='accepted', delivery='bounce_reported')), accepted=Count('id', filter=Q(status='accepted')), confirmed=Count('id', filter=Q(status='accepted', delivery='confirmed')),
         bounced=Count('id', filter=Q(status='accepted', delivery='bounced')), failed=Count('id', filter=Q(status='failed')))}
     recipient_counts = dict(Enrollment.objects.filter(campaign_id__in=ids).values('campaign_id').annotate(n=Count('id')).values_list('campaign_id', 'n'))
     reply_counts = dict(Incoming.objects.filter(enrollment__campaign_id__in=ids).values('enrollment__campaign_id').annotate(n=Count('enrollment_id', distinct=True)).values_list('enrollment__campaign_id', 'n'))
@@ -118,17 +118,17 @@ def compact_state(request, pages=None):
         state['campaigns'].append({**campaign.config, 'id': str(campaign.pk), 'name': campaign.name, 'status': campaign.status,
             'senderIds': [str(s.pk) for s in campaign.senders.all()], 'created': campaign.created.isoformat(), 'audience': [],
             'preparationStatus': preparations.get(campaign.pk, 'complete'), 'audienceCount': recipient_counts.get(campaign.pk, 0), 'replies': reply_counts.get(campaign.pk, 0),
-            **{key: counts.get(key, 0) for key in ['accepted', 'confirmed', 'bounced', 'failed']},
+            **{key: counts.get(key, 0) for key in ['accepted', 'confirmed', 'bounced', 'failed', 'deliveryReported', 'bounceReported']},
             'hourly': [{'hour': h, 'sent': sent_by_campaign.get((campaign.pk, h), 0), 'replies': replies_by_campaign.get((campaign.pk, h), 0)} for h in range(24)]})
     state['conversations'] = conversation_rows(rows['conversations'])
     state['queue'] = [{'id': str(j.pk), 'email': j.enrollment.email, 'campaign': j.enrollment.campaign.name,
-        'status': 'Review delivery report' if j.delivery in ['reported', 'bounce_reported'] else j.status,
+        'status': {'reported': 'Delivery reported', 'bounce_reported': 'Bounce reported'}.get(j.delivery, j.status),
         'due': j.due_at.isoformat(), 'error': j.error or ('Unverified delivery report; review with provider.' if j.delivery in ['reported', 'bounce_reported'] else '')} for j in rows['queue']]
     sent_hours = hour_counts(Outbound.objects.filter(enrollment__campaign__in=campaigns, sent_at__gte=start), 'sent_at')
     reply_hours = hour_counts(Incoming.objects.filter(enrollment__campaign__in=campaigns, received_at__gte=start), 'received_at')
     state['hourly'] = [{'hour': h, 'sent': sent_hours.get(h, 0), 'replies': reply_hours.get(h, 0)} for h in range(24)]
     jobs = Outbound.objects.filter(enrollment__campaign__in=campaigns)
-    state['metrics'] = jobs.aggregate(sent=Count('id', filter=Q(status='accepted')), bounced=Count('id', filter=Q(status='accepted', delivery='bounced')), confirmed=Count('id', filter=Q(status='accepted', delivery='confirmed')))
+    state['metrics'] = jobs.aggregate(deliveryReported=Count('id', filter=Q(status='accepted', delivery='reported')), bounceReported=Count('id', filter=Q(status='accepted', delivery='bounce_reported')), sent=Count('id', filter=Q(status='accepted')), bounced=Count('id', filter=Q(status='accepted', delivery='bounced')), confirmed=Count('id', filter=Q(status='accepted', delivery='confirmed')))
     state['metrics']['replies'] = Incoming.objects.filter(enrollment__campaign__in=campaigns).values('enrollment_id').distinct().count()
     state['metrics']['activeCampaigns'] = campaigns.filter(status='Running').count()
     revision_state = {**state, 'senders': [], 'accounts': []}
@@ -169,8 +169,21 @@ def contacts_page(request, kind, identifier):
     except ValueError:
         raise ValidationError('Invalid page.')
     query = contacts_query(request, kind, identifier).annotate(blocked=Exists(Suppression.objects.filter(email=OuterRef('email'))))
+    if kind == 'campaigns':
+        query = query.annotate(replied=Exists(Incoming.objects.filter(enrollment=OuterRef('pk')))).prefetch_related(
+            Prefetch('outbound', queryset=Outbound.objects.filter(is_reply=False).only('id', 'enrollment_id', 'step', 'occurrence', 'status', 'delivery', 'sent_at', 'error').order_by('step', 'occurrence')))
     rows, pagination = page_of(query, page)
-    return Response({'pagination': pagination, 'items': [{'id': str(c.pk), 'name': c.name, 'email': c.email, 'company': c.company, 'blocked': c.blocked} for c in rows]})
+    items = []
+    for c in rows:
+        item = {'id': str(c.pk), 'name': c.name, 'email': c.email, 'company': c.company, 'blocked': c.blocked}
+        if kind == 'campaigns':
+            item.update(replied=c.replied, stopped=c.stopped, deliveries=[{
+                'id': str(j.pk), 'step': j.step, 'occurrence': j.occurrence,
+                'status': {'reported': 'Delivery reported', 'bounce_reported': 'Bounce reported', 'confirmed': 'Delivery confirmed', 'bounced': 'Bounced'}.get(j.delivery, 'Sent; delivery unconfirmed' if j.status == 'accepted' else j.status),
+                'sentAt': j.sent_at, 'error': j.error,
+            } for j in c.outbound.all()])
+        items.append(item)
+    return Response({'pagination': pagination, 'items': items})
 
 
 @api_view(['GET'])

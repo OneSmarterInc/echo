@@ -94,6 +94,7 @@ def snapshot(user, selection=None):
                               'hourly': campaign_hours,
                               'senderIds': [str(s.id) for s in campaign.senders.all()],
                               'audience': [{'id': str(e.id), 'email': e.email, 'name': e.name, 'company': e.company} for e in enrollments],
+                              'deliveryReported': sum(j.delivery == 'reported' for j in accepted), 'bounceReported': sum(j.delivery == 'bounce_reported' for j in accepted),
                               'accepted': len(accepted), 'confirmed': sum(j.delivery == 'confirmed' for j in accepted),
                               'bounced': sum(j.delivery == 'bounced' for j in accepted), 'replies': len(replies),
                               'created': campaign.created.isoformat(), 'failed': sum(j.status == 'failed' for j in jobs)})

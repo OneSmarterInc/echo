@@ -90,23 +90,15 @@ def build_message(outbound):
     if outbound.in_reply_to:
         msg['In-Reply-To'] = outbound.in_reply_to
         msg['References'] = outbound.in_reply_to
-    unsubscribe = f'{settings.PUBLIC_URL}/api/unsubscribe/{enrollment.token}/'
-    if not outbound.is_reply:
-        msg['List-Unsubscribe'] = f'<{unsubscribe}>'
-        msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
     plain = outbound.body
     if sender.signature_html:
         plain += '\n\n' + bleach.clean(sender.signature_html, tags=[], strip=True)
-    if not outbound.is_reply:
-        plain += f'\n\nUnsubscribe: {unsubscribe}'
     msg.set_content(plain)
     track_image = outbound.image_tracking and not outbound.is_reply
     if outbound.html or sender.signature_html or track_image:
         content = outbound.html or '<p>' + html.escape(outbound.body).replace('\n', '<br>') + '</p>'
         if sender.signature_html:
             content += render_html(sender.signature_html, sender.signature_css, '')
-        if not outbound.is_reply:
-            content += f'<p><a href="{html.escape(unsubscribe)}">Unsubscribe</a></p>'
         if track_image:
             from .tracking import pixel_url
             content += f'<img src="{html.escape(pixel_url(outbound.pk), quote=True)}" width="1" height="1" alt="" style="width:1px;height:1px;border:0;" />'

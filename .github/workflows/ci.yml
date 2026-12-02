@@ -66,6 +66,8 @@ jobs:
       - run: docker compose up -d --wait db redis
       - run: docker compose run --rm api python manage.py migrate
       - run: docker compose run --rm api python manage.py check --deploy --fail-level WARNING
+      - name: Isolated restore and Redis recovery drill
+        run: QA_API_IMAGE="$(docker compose images -q api)" sh scripts/qa_recovery.sh
       - run: docker compose up -d api worker beat
       - name: Verify API and worker startup
         run: |

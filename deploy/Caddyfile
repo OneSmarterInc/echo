@@ -1,4 +1,29 @@
+{
+    log {
+        format filter {
+            wrap json
+            fields {
+                request>uri replace "[redacted]"
+                request>headers delete
+                resp_headers delete
+                msg regexp "(?i)/api/unsubscribe/[^/\\s?\"'<>]+" "/api/unsubscribe/[redacted]"
+            }
+        }
+    }
+}
+
 {$ECHO_DOMAIN} {
     encode gzip
+    header Referrer-Policy no-referrer
+    log {
+        format filter {
+            wrap json
+            fields {
+                request>uri replace "[redacted]"
+                request>headers delete
+                resp_headers delete
+            }
+        }
+    }
     reverse_proxy api:8000
 }

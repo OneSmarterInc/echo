@@ -68,6 +68,7 @@ SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'no-referrer'
 X_FRAME_OPTIONS = 'DENY'
 USE_TZ = True
 TIME_ZONE = 'UTC'
@@ -75,5 +76,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 DATA_UPLOAD_MAX_MEMORY_SIZE = 8 * 1024 * 1024
 MAIL_HOST_ALLOWLIST = [h.strip().lower() for h in os.getenv('MAIL_HOST_ALLOWLIST', 'smtp.ionos.com,imap.ionos.com,mail.privateemail.com').split(',') if h.strip()]
 LOGGING = {'version': 1, 'disable_existing_loggers': False,
-           'handlers': {'console': {'class': 'logging.StreamHandler'}},
+           'formatters': {'redacted': {'()': 'config.safe_logging.RedactingFormatter'}},
+           'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'redacted'}},
+           'loggers': {'django': {'handlers': ['console'], 'level': 'INFO', 'propagate': False}},
            'root': {'handlers': ['console'], 'level': 'INFO'}}

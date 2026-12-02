@@ -223,6 +223,8 @@ To: recipient@example.com
         job.refresh_from_db()
         self.assertEqual(job.delivery, 'bounce_reported')
         self.assertFalse(Suppression.objects.exists())
+        job.enrollment.refresh_from_db()
+        self.assertTrue(job.enrollment.stopped)
         self.assertFalse(Incoming.objects.exists())
 
     @patch('mailroom.tasks.smtp')

@@ -10,7 +10,7 @@
 - Save/recovery: Serialize refresh/operations with writes and merge edits made during requests. Failed writes preserve input, with Retry saving, explicit Discard changes, and a browser unload warning. Secrets are never persisted to browser storage. These fixes cover a single tab; simultaneous editing in independent tabs still lacks revision-conflict detection.
 - Imports: Validate nested input before writes and bulk-upsert normalized, deduplicated contacts in batches. Enforce the cumulative 50,000-contact group cap. Imports remain synchronous.
 - Groups: Owner/admin deletion endpoint and UI preserve enrolled campaign history and global suppressions. Repeated deletion is idempotent.
-- Delivery reports: A matched Message-ID and recipient are correlation, not proof of origin. Unauthenticated delivery/bounce reports are now marked for review in the queue, never counted as confirmed and never used alone to globally suppress an address. Existing historical confirmed/bounced values are not rewritten by this release.
+- Delivery reports: A matched Message-ID and recipient are correlation, not proof of origin. Unauthenticated delivery/bounce reports are now marked for review in the queue, never counted as confirmed and never used alone to globally suppress an address. A matched bounce report holds follow-ups in that conversation pending review without blocking other campaigns globally. Existing historical confirmed/bounced values are not rewritten by this release.
 - Inbox polling: Failed metadata retrieval no longer silently advances the cursor; oversized messages remain bounded and generate a metadata-only warning.
 - Visibility/accessibility: Keep server-authorized drafts visible even with no assigned sender; name shared dialogs programmatically.
 

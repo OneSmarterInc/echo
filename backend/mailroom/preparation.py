@@ -18,9 +18,9 @@ def prepare_campaign(campaign_id):
         preparation.token, preparation.expires_at = token, timezone.now() + timedelta(seconds=180)
         preparation.save(update_fields=['token', 'expires_at'])
     try:
-        step = preparation.campaign.config['steps'][0]
         batch = list(Outbound.objects.filter(enrollment__campaign_id=campaign_id, status='preparing').select_related('enrollment').order_by('id')[:100])
         for job in batch:
+            step = preparation.campaign.config['steps'][job.step]
             job.html = render_html(step.get('html', ''), step.get('css', ''), job.enrollment.name.split(' ')[0] or 'there', step)
             job.status = 'prepared'
         with transaction.atomic():

@@ -34,16 +34,55 @@ def sending_pause(config):
     return minimum + secrets.randbelow(maximum - minimum + 1)
 
 
-def make_outbound(enrollment, index, due):
+def make_outbound(enrollment, index, due, occurrence=1):
     step = enrollment.campaign.config['steps'][index]
     first = enrollment.name.split(' ')[0] or 'there'
     body = step['body'].replace('{{first_name}}', first)
     subject = step['subject'].replace('{{first_name}}', first)
-    return Outbound.objects.get_or_create(enrollment=enrollment, step=index, defaults={
+    return Outbound.objects.get_or_create(enrollment=enrollment, step=index, occurrence=occurrence, defaults={
         'message_id': f'<{uuid.uuid4()}@{enrollment.sender.email.split("@")[1]}>',
         'due_at': due, 'subject': subject, 'body': body,
         'html': render_html(step.get('html', ''), step.get('css', ''), first, step) if step.get('format') == 'html' else '',
     })[0]
+
+
+def next_slot(enrollment, jobs):
+    """Use the immutable submission ledger, never a mutable UI counter."""
+    if enrollment.stopped or any(j.status in ['sending', 'uncertain'] for j in jobs):
+        return None
+    by_slot = {(j.step, j.occurrence): j for j in jobs if not j.is_reply}
+    sent = [j.sent_at for j in jobs if not j.is_reply and j.status == 'accepted' and j.sent_at]
+    anchor = max(sent) if sent else None
+    from django.utils import timezone
+    from datetime import timedelta
+    for index, step in enumerate(enrollment.campaign.config['steps']):
+        for occurrence in range(1, step.get('sendCount', 1) + 1):
+            existing = by_slot.get((index, occurrence))
+            if existing and existing.status == 'accepted':
+                continue
+            if existing and not (existing.status == 'cancelled' and existing.error == 'Removed by campaign edit.'):
+                return None
+            days = step.get('repeatDelay', 1) if occurrence > 1 else step.get('delay', 0)
+            due = anchor + timedelta(days=days) if anchor else start_time(enrollment.campaign.config)
+            return index, occurrence, max(timezone.now(), due, start_time(enrollment.campaign.config)), existing
+    return None
+
+
+def schedule_next(enrollment):
+    jobs = list(enrollment.outbound.all())
+    slot = next_slot(enrollment, jobs)
+    if slot:
+        index, occurrence, due, existing = slot
+        if existing:
+            step = enrollment.campaign.config['steps'][index]
+            first = enrollment.name.split(' ')[0] or 'there'
+            existing.subject = step['subject'].replace('{{first_name}}', first)
+            existing.body = step['body'].replace('{{first_name}}', first)
+            existing.html = render_html(step.get('html', ''), step.get('css', ''), first, step) if step.get('format') == 'html' else ''
+            existing.status, existing.error, existing.due_at = 'queued', '', due
+            existing.save(update_fields=['status', 'error', 'due_at', 'subject', 'body', 'html'])
+            return existing
+        return make_outbound(enrollment, index, due, occurrence)
 
 
 @transaction.atomic

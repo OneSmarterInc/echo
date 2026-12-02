@@ -98,6 +98,8 @@ class StepSerializer(DesignSerializer):
     subject = Text(max_length=998, allow_blank=True, trim_whitespace=False)
     body = Text(max_length=100000, allow_blank=True, trim_whitespace=False)
     delay = Integer(min_value=0, max_value=90, default=0)
+    sendCount = Integer(min_value=1, max_value=10, default=1)
+    repeatDelay = Integer(min_value=1, max_value=90, default=1)
 
     def validate_subject(self, value):
         if '\r' in value or '\n' in value:
@@ -245,6 +247,8 @@ class CampaignSerializer(SendingOptionsSerializer):
 
 class DraftSerializer(CampaignSerializer):
     """Allow incomplete text while always persisting a renderable draft shape."""
+
+    editingRevision = Text(max_length=64, required=False)
 
     id = Identifier(default=lambda: str(uuid.uuid4()))
     name = Text(max_length=150, allow_blank=True, default='Untitled campaign')

@@ -78,6 +78,7 @@ class Outbound(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     enrollment = models.ForeignKey(Enrollment, related_name='outbound', on_delete=models.PROTECT)
     step = models.IntegerField(default=0)
+    occurrence = models.PositiveSmallIntegerField(default=1)
     message_id = models.CharField(max_length=255, unique=True)
     due_at = models.DateTimeField(db_index=True)
     status = models.CharField(max_length=20, default='queued', db_index=True)
@@ -93,7 +94,7 @@ class Outbound(models.Model):
     in_reply_to = models.CharField(max_length=255, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['enrollment', 'step'], name='unique_enrollment_step')]
+        constraints = [models.UniqueConstraint(fields=['enrollment', 'step', 'occurrence'], name='unique_enrollment_step_occurrence')]
 
 
 class Incoming(models.Model):

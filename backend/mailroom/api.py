@@ -273,6 +273,22 @@ def save_campaign(user, data):
     if status == 'Completed' and previous != 'Completed':
         raise ValidationError('Campaign completion is determined by the sending worker.')
     if previous != 'Draft':
+        editable = ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval', 'sendingDays', 'randomizeInterval', 'intervalMax']
+        proposed = {**campaign.config, **{key: data[key] for key in editable if key in data}}
+        proposed = validate_config(proposed)
+        original = validate_config(campaign.config)
+        name = str(data.get('name', campaign.name)).strip()
+        if not name or len(name) > 150:
+            raise ValidationError('Campaign name is required, up to 150 characters.')
+        if 'senderIds' in data and set(data['senderIds']) != set(str(pk) for pk in campaign.senders.values_list('pk', flat=True)):
+            raise ValidationError('Keep the original sending mailboxes after launch.')
+        if set(proposed.get('groupIds', [])) != set(original.get('groupIds', [])) or proposed.get('excludeRecent') != original.get('excludeRecent'):
+            raise ValidationError('Launched campaigns keep their original recipient enrollment.')
+        if proposed != original or name != campaign.name:
+            if status != 'Paused':
+                raise ValidationError('Save campaign edits while paused, then resume separately.')
+            from .campaign_editing import revise_campaign
+            revise_campaign(campaign, proposed, name)
         if status in ['Running', 'Scheduled'] and campaign.senders.count() != sender_scope(user).filter(campaign=campaign, status='Ready').count():
             raise PermissionDenied('Restore access to all selected sending mailboxes before resuming.')
         if status == 'Draft' or previous == 'Archived' and status != 'Archived':

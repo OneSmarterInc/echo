@@ -13,7 +13,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from .models import Sender, Campaign, Enrollment, Outbound, Incoming, Suppression
-from .services import allowed_time, make_outbound
+from .services import allowed_time
 from .transport import smtp, build_message
 from .transport import imap as imap
 
@@ -169,10 +169,8 @@ def send_one(sender_id):
     with transaction.atomic():
         job.save()
         if job.status == 'accepted' and not job.is_reply:
-            next_step = job.step + 1
-            if next_step < len(job.enrollment.campaign.config['steps']):
-                delay = int(job.enrollment.campaign.config['steps'][next_step].get('delay', 3))
-                make_outbound(job.enrollment, next_step, timezone.now()+timedelta(days=delay))
+            from .services import schedule_next
+            schedule_next(job.enrollment)
             Campaign.objects.filter(id=job.enrollment.campaign_id, status='Scheduled').update(status='Running')
 
 

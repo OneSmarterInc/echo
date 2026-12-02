@@ -54,6 +54,8 @@ if TESTING:
     CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 CELERY_BROKER_URL = REDIS_URL
 CELERY_TASK_IGNORE_RESULT = True
+# Task modules outside tasks.py must be registered before the worker starts.
+CELERY_IMPORTS = ("mailroom.preparation",)
 CELERY_TASK_TIME_LIMIT = 120
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULE = {'expired-sessions': {'task': 'mailroom.tasks.cleanup_expired_sessions', 'schedule': 86400.0},

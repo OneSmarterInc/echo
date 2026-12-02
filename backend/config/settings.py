@@ -16,7 +16,7 @@ except ValueError:
     raise ImproperlyConfigured('ECHO_CREDENTIAL_KEY must be a valid Fernet key.')
 ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:8000').rstrip('/')
-CSRF_TRUSTED_ORIGINS = [PUBLIC_URL]
+CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.getenv('CSRF_TRUSTED_ORIGINS', PUBLIC_URL).split(',') if origin.strip()]
 INSTALLED_APPS = ['django.contrib.auth', 'django.contrib.contenttypes',
                   'django.contrib.sessions', 'rest_framework', 'mailroom']
 MIDDLEWARE = ['django.middleware.security.SecurityMiddleware',

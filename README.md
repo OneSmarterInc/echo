@@ -1,8 +1,10 @@
-# OneSmarter Echo
+# OneSmarter Echo backend
 
-Echo is a React/TypeScript email outreach application backed by Django REST Framework, PostgreSQL, Redis, and Celery. It uses your existing SMTP/IMAP mailboxes. No MX change is required. Production starts empty: there are no demo accounts, fake conversations, or browser-persisted workspaces.
+This repository contains the Django REST Framework API, PostgreSQL models, Redis/Celery workers, and backend deployment configuration for Echo.
 
-## Implemented
+The React/TypeScript frontend has moved to https://github.com/ammar-1109/echo_frontend. Frontend deployment to Vercel and backend deployment to AWS are planned later; this repository split does not deploy either service. It uses your existing SMTP/IMAP mailboxes. No MX change is required. Production starts empty: there are no demo accounts, fake conversations, or browser-persisted workspaces.
+
+## Backend capabilities
 
 - Session login with CSRF protection, password validation, login throttling, admin/user roles, and server-enforced ownership/mailbox access.
 - Sender management, encrypted credentials, TLS SMTP/IMAP connection tests, per-sender limits, HTML/CSS signatures, and pause/reconnect.
@@ -10,10 +12,10 @@ Echo is a React/TypeScript email outreach application backed by Django REST Fram
 - Three-step campaigns with immutable launched content, scheduled starts, time zones, working hours, weekday rules, balanced mailbox assignment, and follow-ups.
 - PostgreSQL outbound queue, shared mailbox pacing, bounded retries, and explicit uncertain-submission holds.
 - IMAP reply matching using Message-ID references and sender/recipient identity; only campaign conversations appear in the inbox. Portal replies are queued through the original mailbox.
-- HTML/CSS template studio with isolated previews, color controls, content boxes, export, and campaign snapshots. Server-side CSS inlining and sanitization precede sending.
-- Actual recorded activity charts, delivery evidence, sending queue, and account controls.
+- Template storage and campaign snapshots, with server-side HTML sanitization and CSS inlining before sending. The visual editor lives in the frontend repository.
+- Recorded activity, delivery evidence, queue state, and account-control APIs.
 
-## Deploy on Ubuntu with Docker Compose
+## Backend deployment on Ubuntu with Docker Compose
 
 Prerequisites: Docker Engine with Compose, a domain pointing to the host, ports 80/443 open, and outbound access to your mail provider's TLS SMTP/IMAP ports. PostgreSQL and Redis have no public ports.
 
@@ -35,7 +37,7 @@ docker compose up -d
 docker compose ps
 ```
 
-Caddy obtains HTTPS certificates. The API uses Gunicorn. Run exactly one beat scheduler; multiple workers are supported through database mailbox reservations. Do not use `runserver` in production. Do not set `ECHO_TESTING=1` in production; that option is exclusively for local isolated tests.
+Caddy obtains HTTPS certificates and proxies directly to the API. This base Compose file has no frontend service. The API uses Gunicorn. Run exactly one beat scheduler; multiple workers are supported through database mailbox reservations. Do not use `runserver` in production. Do not set `ECHO_TESTING=1` in production; that option is exclusively for local isolated tests.
 
 Sign in with the administrator created above. Add a sender and save its credentials, reopen Manage, and run **Test saved connection**. Both SMTP and IMAP must pass before a campaign can launch. Configure the actual daily cap allowed by your provider. Create a small internal-recipient campaign first and validate accepted mail, incoming replies, unsubscribe, bounce handling, and worker restart behavior before wider use.
 
@@ -70,9 +72,6 @@ Store backups encrypted off-host and test restoration. Keep a separate protected
 ## Validation
 
 ```bash
-npm ci
-npm test
-npm run build
 python -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
 # With test/CI environment variables configured:
@@ -80,6 +79,28 @@ python -m venv .venv
 .venv/bin/python backend/manage.py makemigrations --check --dry-run
 ```
 
-CI runs frontend checks and backend tests against PostgreSQL 17 and Redis 7 on Python 3.12. The local Windows check uses an explicitly isolated SQLite test database; it does not verify PostgreSQL locking semantics. Local real-API browser checks cover login, recipient/template persistence, encrypted sender metadata, account creation, and logout. Mail transport tests use controlled mocks and do not contact IONOS/PrivateMail.
+Backend CI runs tests against PostgreSQL 17 and Redis 7 on Python 3.12, plus backend container build/startup checks. Frontend CI runs separately in its repository. The local Windows check uses an explicitly isolated SQLite test database; it does not verify PostgreSQL locking semantics. Local real-API browser checks cover login, recipient/template persistence, encrypted sender metadata, account creation, and logout. Mail transport tests use controlled mocks and do not contact IONOS/PrivateMail.
 
 Production host, domain, real provider credentials, backups, and live delivery verification are deployment prerequisites. A successful build or Git push does not mean the live service has been deployed or its mail deliverability verified.
+
+
+## Full local stack with separate repositories
+
+Clone the frontend into an ignored nested checkout (not a submodule):
+
+```bash
+git clone https://github.com/ammar-1109/echo_frontend.git frontend
+docker compose -p echo -f compose.yaml -f compose.local.yaml up -d --build
+```
+
+Generate `.env` and migrate/create the administrator as described above on first setup. `compose.local.yaml` builds the frontend from `./frontend`, disables the production Caddy proxy, and exposes only `http://localhost:8088`. PostgreSQL data volumes are preserved. The frontend directory has its own Git repository and is not tracked here.
+
+On this Windows/Ubuntu-24.04 WSL setup:
+
+```powershell
+./deploy/local.ps1 start
+./deploy/local.ps1 status
+./deploy/local.ps1 stop
+```
+
+For later Vercel/AWS integration, keep browser API calls same-origin with a Vercel `/api/` external rewrite to the AWS API. Set `CSRF_TRUSTED_ORIGINS` to the frontend HTTPS origin and `ALLOWED_HOSTS` to the API proxy hostnames. `PUBLIC_URL` must be the publicly reachable origin used for unsubscribe links. Exact domains and live cookie/CSRF verification are intentionally deferred.

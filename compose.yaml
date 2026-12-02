@@ -45,10 +45,6 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
-  web:
-    build: .
-    restart: unless-stopped
-    depends_on: [api]
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -59,7 +55,7 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [web]
+    depends_on: [api]
 volumes:
   postgres_data:
   redis_data:

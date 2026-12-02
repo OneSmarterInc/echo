@@ -12,3 +12,4 @@ work/
 outputs/
 *.pem
 *.key
+frontend/

@@ -1,4 +1,4 @@
 {$ECHO_DOMAIN} {
     encode gzip
-    reverse_proxy web:80
+    reverse_proxy api:8000
 }

@@ -1,9 +1,0 @@
-node_modules
-dist
-.venv
-.git
-.env
-work
-outputs
-**/__pycache__
-**/*.sqlite3

@@ -1,0 +1,26 @@
+# Local launch: docker compose -p echo -f compose.yaml -f compose.local.yaml up -d
+services:
+  api:
+    environment:
+      ECHO_DEBUG: "1"
+      PUBLIC_URL: http://localhost:8088
+      ALLOWED_HOSTS: localhost,127.0.0.1,api
+      CSRF_TRUSTED_ORIGINS: http://localhost:8088
+  worker:
+    environment:
+      ECHO_DEBUG: "1"
+      PUBLIC_URL: http://localhost:8088
+      ALLOWED_HOSTS: localhost,127.0.0.1,api
+  beat:
+    environment:
+      ECHO_DEBUG: "1"
+      PUBLIC_URL: http://localhost:8088
+      ALLOWED_HOSTS: localhost,127.0.0.1,api
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - "127.0.0.1:8088:80"
+  proxy:
+    profiles: [production-https]

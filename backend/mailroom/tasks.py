@@ -8,6 +8,7 @@ from email.utils import parseaddr
 
 from celery import shared_task
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from .models import Sender, Campaign, Enrollment, Outbound, Incoming, Suppression
 from .services import allowed_time, make_outbound
@@ -40,9 +41,12 @@ def send_one(sender_id):
         used = Outbound.objects.filter(enrollment__sender=sender, attempted_at__gte=day).exclude(status='queued').count()
         if used >= sender.limit:
             return
+        eligible_campaigns = [c.id for c in Campaign.objects.filter(
+            status__in=['Running', 'Scheduled'], senders=sender
+        ) if allowed_time(c.config, timezone.now())]
         candidates = Outbound.objects.select_for_update(skip_locked=True).filter(
             enrollment__sender=sender, status='queued', due_at__lte=timezone.now()
-        ).select_related('enrollment__campaign__owner', 'enrollment__sender').order_by('due_at')[:100]
+        ).filter(Q(is_reply=True) | Q(enrollment__campaign_id__in=eligible_campaigns)).select_related('enrollment__campaign__owner', 'enrollment__sender').order_by('due_at', 'id')
         job = None
         for item in candidates:
             enrollment = item.enrollment
@@ -77,8 +81,12 @@ def send_one(sender_id):
         job.enrollment.refresh_from_db()
         sender.refresh_from_db()
         job.enrollment.campaign.refresh_from_db()
-        if sender.status != 'Ready' or Suppression.objects.filter(email=job.enrollment.email).exists() or (not job.is_reply and (job.enrollment.stopped or job.enrollment.campaign.status not in ['Running', 'Scheduled'])):
+        owner = job.enrollment.campaign.owner
+        owner.refresh_from_db()
+        permitted = owner.is_active and (owner.is_staff or sender.users.filter(pk=owner.pk).exists())
+        if not permitted or job.status != 'sending' or sender.status != 'Ready' or Suppression.objects.filter(email=job.enrollment.email).exists() or (not job.is_reply and (job.enrollment.stopped or job.enrollment.campaign.status not in ['Running', 'Scheduled'])):
             job.status = 'cancelled'
+            job.error = 'Sending permission or campaign availability changed before submission.'
         else:
             message = build_message(job)
             submitted = True
@@ -112,7 +120,10 @@ def send_one(sender_id):
         logger.warning('Mail transport failed for outbound %s, status %s', job.id, job.status)
     finally:
         if client:
-            client.close()
+            try:
+                client.close()
+            except Exception:
+                logger.warning('SMTP connection cleanup failed for outbound %s', job.id)
     with transaction.atomic():
         job.save()
         if job.status == 'accepted' and not job.is_reply:
@@ -126,7 +137,7 @@ def send_one(sender_id):
 def consume_message(sender, raw):
     message = BytesParser(policy=policy.default).parsebytes(raw)
     references = re.findall(r'<[^<>\s]+>', str(message.get('In-Reply-To', ''))+' '+str(message.get('References', '')))
-    # Positive/negative DSNs are evidence only when tied to a portal Message-ID and recipient.
+    # Correlation is not authentication. Keep reports separate from verified outcomes.
     if message.get_content_type() == 'multipart/report':
         original_ids = []
         for part in message.walk():
@@ -140,13 +151,9 @@ def consume_message(sender, raw):
                 action = str(block.get('Action', '')).lower()
                 jobs = Outbound.objects.filter(message_id__in=original_ids, enrollment__sender=sender, enrollment__email=recipient, status='accepted')
                 if action == 'delivered':
-                    jobs.update(delivery='confirmed')
+                    jobs.filter(delivery='unconfirmed').update(delivery='reported')
                 elif action == 'failed':
-                    for job in jobs:
-                        job.delivery = 'bounced'
-                        job.save(update_fields=['delivery'])
-                        Enrollment.objects.filter(id=job.enrollment_id).update(stopped=True)
-                        Suppression.objects.get_or_create(email=recipient, defaults={'reason': 'Hard bounce'})
+                    jobs.filter(delivery__in=['unconfirmed', 'reported']).update(delivery='bounce_reported')
         return
     address = parseaddr(str(message.get('From', '')))[1].lower()
     job = Outbound.objects.filter(message_id__in=references, enrollment__sender=sender, enrollment__email=address, status='accepted').select_related('enrollment').order_by('-sent_at').first()
@@ -194,7 +201,10 @@ def sync_sender(sender_id):
             for uid in ids:
                 status, size_result = client.uid('fetch', str(uid), '(RFC822.SIZE)')
                 size_match = re.search(rb'RFC822.SIZE (\d+)', b' '.join(x for x in size_result if isinstance(x, bytes)))
-                if not size_match or int(size_match[1]) > 5*1024*1024:
+                if status != 'OK' or not size_match:
+                    raise ValueError('Message size unavailable; retry without advancing cursor')
+                if int(size_match[1]) > 5*1024*1024:
+                    logger.warning('Skipped oversized message for sender %s UID %s', sender.id, uid)
                     sender.sync_uid = uid
                     continue
                 status, result = client.uid('fetch', str(uid), '(BODY.PEEK[])')

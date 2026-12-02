@@ -11,6 +11,14 @@ from .transport import render_html
 
 def validate_config(data):
     try:
+        if not isinstance(data, dict) or not isinstance(data.get('steps'), list):
+            raise ValueError()
+        for key in ['timezone', 'windowStart', 'windowEnd']:
+            if not isinstance(data.get(key), str):
+                raise ValueError()
+        for key in ['weekdays', 'excludeRecent']:
+            if key in data and not isinstance(data[key], bool):
+                raise ValueError()
         ZoneInfo(data['timezone'])
         start = datetime.strptime(data['windowStart'], '%H:%M').time()
         end = datetime.strptime(data['windowEnd'], '%H:%M').time()
@@ -20,6 +28,8 @@ def validate_config(data):
         if not 1 <= len(steps) <= 20:
             raise ValueError()
         for step in steps:
+            if not isinstance(step, dict) or any(not isinstance(step.get(k, ''), str) for k in ['subject', 'body', 'html', 'css']):
+                raise ValueError()
             if not step['subject'].strip() or not step['body'].strip() or '\n' in step['subject'] or '\r' in step['subject']:
                 raise ValueError()
             if len(step['subject']) > 998 or len(step['body']) > 100000 or len(step.get('html', '')) > 200000 or len(step.get('css', '')) > 50000:

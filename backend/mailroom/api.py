@@ -1,9 +1,12 @@
 import uuid
+import hashlib
+import time
 from datetime import timedelta
 from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
@@ -15,11 +18,12 @@ from rest_framework.decorators import api_view, permission_classes, authenticati
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 from .models import Sender, Group, Contact, Template, Campaign, Enrollment, Outbound, Incoming, Suppression, Draft, Audit
 from .services import launch, validate_config
 from .transport import encrypt, smtp, imap
+from .validation import validate_record
 
 User = get_user_model()
 
@@ -54,6 +58,11 @@ def check_id(value):
 
 
 def snapshot(user):
+    suppressed = Suppression.objects.all()
+    if not user.is_staff:
+        known = Contact.objects.filter(group__owner=user).values('email')
+        correspondents = Enrollment.objects.filter(campaign__owner=user).values('email')
+        suppressed = suppressed.filter(Q(email__in=known) | Q(email__in=correspondents))
     senders = list(sender_scope(user).prefetch_related('users'))
     campaigns = list(owned(Campaign.objects.all(), user).prefetch_related('senders', 'enrollments__outbound', 'enrollments__incoming'))
     groups = owned(Group.objects.prefetch_related('contacts'), user)
@@ -86,6 +95,10 @@ def snapshot(user):
                               'bounced': sum(j.delivery == 'bounced' for j in accepted), 'replies': len(replies),
                               'created': campaign.created.isoformat(), 'failed': sum(j.status == 'failed' for j in jobs)})
         for job in jobs:
+            if job.delivery in ['reported', 'bounce_reported']:
+                queue.append({'id': str(job.id), 'email': job.enrollment.email, 'campaign': campaign.name,
+                              'status': 'Review delivery report', 'due': job.due_at.isoformat(),
+                              'error': 'Delivery reported; not independently verified.' if job.delivery == 'reported' else 'Bounce reported; verify with provider before blocking this address.'})
             if job.status in ['queued', 'sending', 'uncertain', 'failed']:
                 queue.append({'id': str(job.id), 'email': job.enrollment.email, 'campaign': campaign.name,
                               'status': job.status, 'due': job.due_at.isoformat(), 'error': job.error})
@@ -116,7 +129,7 @@ def snapshot(user):
             'accounts': [{'id': str(a.id), 'name': a.first_name or a.username, 'email': a.email,
                           'role': 'Admin' if a.is_staff else 'User', 'active': a.is_active,
                           'senderIds': [str(s.id) for s in a.senders.all()]} for a in accounts],
-            'suppression': list(Suppression.objects.values('email', 'reason')),
+            'suppression': [{'email': s.email, 'reason': s.reason if user.is_staff else 'Do not send'} for s in suppressed],
             'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first(),
             'activity': [f'{a.created.isoformat()} · {a.action}' for a in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
             'queue': queue[:500], 'hourly': hours}
@@ -128,16 +141,42 @@ def session(request):
     return Response({'csrfToken': get_token(request), 'authenticated': request.user.is_authenticated})
 
 
-class LoginThrottle(AnonRateThrottle):
+class LoginThrottle(SimpleRateThrottle):
     scope = 'login'
+
+    def allow_request(self, request, view):
+        # Atomic counters in the shared Redis cache; authenticated callers also count.
+        # REMOTE_ADDR deliberately ignores client-supplied forwarding headers.
+        identity = self.identity(request)
+        now = time.time()
+        bucket = int(now // self.duration)
+        key = f'login:{type(self).__name__}:{hashlib.sha256(identity.encode()).hexdigest()}:{bucket}'
+        self.retry_after = self.duration - now % self.duration
+        if cache.add(key, 1, timeout=self.duration + 1):
+            return True
+        return cache.incr(key) <= self.num_requests
+
+    def identity(self, request):
+        return request.META.get('REMOTE_ADDR', 'unknown')
+
+    def wait(self):
+        return self.retry_after
+
+
+class LoginAccountThrottle(LoginThrottle):
+    def identity(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        return str(data.get('email', '')).strip().lower()
 
 
 @method_decorator(csrf_protect, name='dispatch')
 class Login(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [LoginThrottle]
+    throttle_classes = [LoginThrottle, LoginAccountThrottle]
 
     def post(self, request):
+        if not isinstance(request.data, dict) or not isinstance(request.data.get('password'), str):
+            raise ValidationError('Email and password are required.')
         email = str(request.data.get('email', '')).strip().lower()
         user = authenticate(request, username=email, password=request.data.get('password', ''))
         if not user:
@@ -154,6 +193,21 @@ def sign_out(request):
 
 @api_view(['GET'])
 def state(request):
+    return Response(snapshot(request.user))
+
+
+@api_view(['POST'])
+def delete_group(request, identifier):
+    with transaction.atomic():
+        # Same user lock as imports: deletion cannot race a same-owner upsert.
+        User.objects.select_for_update().get(pk=request.user.pk)
+        group = Group.objects.select_for_update().filter(pk=identifier).first()
+        if group:
+            if not request.user.is_staff and group.owner_id != request.user.pk:
+                raise PermissionDenied()
+            group.delete()
+            Audit.objects.create(actor=request.user, action='Deleted recipient group')
+    # Campaign enrollments retain their independent recipient snapshot.
     return Response(snapshot(request.user))
 
 
@@ -229,6 +283,8 @@ def save_campaign(user, data):
 
 @api_view(['POST'])
 def mutate(request):
+    if not isinstance(request.data, dict):
+        raise ValidationError('Expected a workspace change object.')
     patch = request.data.get('patch', {})
     if not isinstance(patch, dict) or set(patch) - {'senders', 'groups', 'templates', 'campaigns', 'accounts', 'suppression', 'draft', 'conversations'}:
         raise ValidationError('Unsupported workspace change.')
@@ -238,6 +294,9 @@ def mutate(request):
                 raise ValidationError('Draft must be an object or null.')
         elif not isinstance(value, list) or len(value) > 1000 or any(not isinstance(row, dict) for row in value):
             raise ValidationError('Changes must contain lists of record objects, up to 1,000 per request.')
+        else:
+            for row in value:
+                validate_record(row)
     try:
         with transaction.atomic():
             # Serializes account administration and changes by this user.
@@ -257,9 +316,14 @@ def mutate(request):
                 group.save()
                 if len(data.get('contacts', [])) > 50000:
                     raise ValidationError('Import at most 50,000 contacts at a time.')
-                for contact in data.get('contacts', []):
-                    Contact.objects.update_or_create(group=group, email=check_email(contact['email']), defaults={
-                        'name': str(contact.get('name', ''))[:200], 'company': str(contact.get('company', ''))[:200]})
+                contacts = {check_email(c['email']): c for c in data.get('contacts', [])}
+                existing = set(group.contacts.values_list('email', flat=True))
+                if len(existing | contacts.keys()) > 50000:
+                    raise ValidationError('A group can contain at most 50,000 contacts.')
+                Contact.objects.bulk_create([
+                    Contact(group=group, email=email, name=c.get('name', ''), company=c.get('company', ''))
+                    for email, c in contacts.items()
+                ], batch_size=1000, update_conflicts=True, unique_fields=['group', 'email'], update_fields=['name', 'company'])
             for data in patch.get('templates', []):
                 identifier = check_id(data['id'])
                 template = Template.objects.filter(id=identifier).first()
@@ -273,6 +337,7 @@ def mutate(request):
             for data in patch.get('campaigns', []):
                 save_campaign(request.user, data)
             for data in patch.get('suppression', []):
+                require_admin(request.user)
                 Suppression.objects.get_or_create(email=check_email(data['email']), defaults={'reason': str(data.get('reason', 'Manual block'))[:100]})
             for data in patch.get('accounts', []):
                 require_admin(request.user)

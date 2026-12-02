@@ -187,7 +187,7 @@ class MailroomTests(TestCase):
         result = client.post('/api/login/', {'email': 'admin@example.com', 'password': 'test-password-long'}, format='json', HTTP_X_CSRFTOKEN=token)
         self.assertEqual(result.status_code, 200)
 
-    def test_matching_delivery_report_confirms_only_known_recipient(self):
+    def test_matching_delivery_report_is_unverified(self):
         job = self.enroll()
         job.status = 'accepted'
         job.save()
@@ -218,7 +218,11 @@ To: recipient@example.com
 '''.encode()
         consume_message(self.sender, raw)
         job.refresh_from_db()
-        self.assertEqual(job.delivery, 'confirmed')
+        self.assertEqual(job.delivery, 'reported')
+        consume_message(self.sender, raw.replace(b'Action: delivered', b'Action: failed'))
+        job.refresh_from_db()
+        self.assertEqual(job.delivery, 'bounce_reported')
+        self.assertFalse(Suppression.objects.exists())
         self.assertFalse(Incoming.objects.exists())
 
     @patch('mailroom.tasks.smtp')
@@ -246,3 +250,182 @@ To: recipient@example.com
         result = self.client.post('/api/mutate/', {'patch': {'campaigns': [data]}}, format='json')
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()['campaigns'][0]['accepted'], 0)
+
+    def test_login_limits_apply_to_authenticated_and_anonymous(self):
+        from rest_framework.test import APIRequestFactory
+        from rest_framework.request import Request
+        from .api import LoginThrottle
+        for user in [self.other, None]:
+            cache.clear()
+            request = Request(APIRequestFactory().post('/api/login/'))
+            if user:
+                request.user = user
+            with patch('mailroom.api.time.time', return_value=120.0):
+                self.assertTrue(all(LoginThrottle().allow_request(request, None) for _ in range(10)))
+                self.assertFalse(LoginThrottle().allow_request(request, None))
+
+    def test_suppression_disclosure_and_write_are_restricted(self):
+        Suppression.objects.create(email='private@example.com', reason='Private reason')
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get('/api/state/').json()['suppression'], [])
+        response = self.client.post('/api/mutate/', {'patch': {'suppression': [
+            {'email': 'recipient@example.com', 'reason': 'User block'}]}}, format='json')
+        self.assertEqual(response.status_code, 403)
+        group = Group.objects.create(owner=self.other, name='Owned')
+        Contact.objects.create(group=group, email='private@example.com')
+        self.assertEqual(self.client.get('/api/state/').json()['suppression'], [
+            {'email': 'private@example.com', 'reason': 'Do not send'}])
+
+    def test_connection_window_revocation(self):
+        for change in ['deactivate', 'demote', 'unassign']:
+            with self.subTest(change=change):
+                self.admin.is_active = True
+                self.admin.is_staff = change != 'unassign'
+                self.admin.save()
+                self.sender.users.add(self.admin)
+                self.sender.next_send_at = None
+                self.sender.save()
+                Outbound.objects.all().delete()
+                Enrollment.objects.all().delete()
+                job = self.enroll()
+                with patch('mailroom.tasks.smtp') as connect:
+                    client = connect.return_value
+                    def revoke(_sender):
+                        if change == 'deactivate':
+                            type(self.admin).objects.filter(pk=self.admin.pk).update(is_active=False)
+                        else:
+                            type(self.admin).objects.filter(pk=self.admin.pk).update(is_staff=False)
+                            self.sender.users.clear()
+                        return client
+                    connect.side_effect = revoke
+                    send_one(self.sender.pk)
+                    client.send_message.assert_not_called()
+                job.refresh_from_db()
+                self.assertEqual(job.status, 'cancelled')
+
+    def test_ineligible_backlog_does_not_starve_active_jobs(self):
+        for blocked in ['Paused', 'Archived', 'outside-window']:
+            with self.subTest(blocked=blocked):
+                Outbound.objects.all().delete()
+                Enrollment.objects.all().delete()
+                self.sender.next_send_at = None
+                self.sender.save()
+                self.campaign.status = 'Running' if blocked == 'outside-window' else blocked
+                self.campaign.config = {**self.config, 'windowStart': '00:00', 'windowEnd': '00:01'}
+                self.campaign.save()
+                enrollment = Enrollment.objects.create(campaign=self.campaign, sender=self.sender, email='paused@example.com')
+                now = timezone.now().replace(hour=12)
+                Outbound.objects.bulk_create([
+                    Outbound(enrollment=enrollment, step=i, message_id=f'<paused-{i}@example.com>', due_at=now-timedelta(hours=1), subject='Hi', body='Hello')
+                    for i in range(101)])
+                active = Campaign.objects.create(owner=self.admin, name='Active', status='Running', config=self.config)
+                active.senders.add(self.sender)
+                target = Enrollment.objects.create(campaign=active, sender=self.sender, email='active@example.com')
+                job = Outbound.objects.create(enrollment=target, message_id='<active@example.com>', due_at=now, subject='Hi', body='Hello')
+                with patch('mailroom.tasks.smtp') as connect, patch('mailroom.tasks.timezone.now', return_value=now):
+                    connect.return_value.send_message.return_value = {}
+                    send_one(self.sender.id)
+                job.refresh_from_db()
+                self.assertEqual(job.status, 'accepted')
+
+    def test_malformed_nested_records_return_400_without_writes(self):
+        for patch_data in [
+            {'campaigns': [{**self.config, 'id': str(uuid.uuid4()), 'name': 'Bad', 'status': 'Draft', 'steps': [{'subject': 123, 'body': 'Hi'}]}]},
+            {'groups': [{'id': str(uuid.uuid4()), 'name': 'Bad', 'contacts': [None]}]},
+            {'groups': [{'id': str(uuid.uuid4()), 'name': 'Bad', 'contacts': {}}]},
+            {'accounts': [{'email': 'a@example.com', 'active': 'false'}]},
+            {'templates': [{'id': str(uuid.uuid4()), 'html': []}]},
+        ]:
+            with self.subTest(patch=patch_data):
+                result = self.client.post('/api/mutate/', {'patch': patch_data}, format='json')
+                self.assertEqual(result.status_code, 400)
+        self.assertEqual(Group.objects.count(), 1)
+
+    def test_group_delete_preserves_campaign_history_and_opt_out(self):
+        job = self.enroll()
+        Suppression.objects.create(email='recipient@example.com', reason='Unsubscribed')
+        self.client.force_authenticate(self.other)
+        url = f'/api/groups/{self.group.id}/delete/'
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 200)
+        self.assertFalse(Group.objects.filter(pk=self.group.pk).exists())
+        self.assertTrue(Outbound.objects.filter(pk=job.pk).exists())
+        self.assertTrue(Suppression.objects.exists())
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 200)
+
+    def test_bulk_import_normalizes_and_updates_duplicates(self):
+        response = self.client.post('/api/mutate/', {'patch': {'groups': [{
+            'id': str(self.group.id), 'name': 'People', 'contacts': [
+                {'email': ' RECIPIENT@EXAMPLE.COM ', 'name': 'First'},
+                {'email': 'recipient@example.com', 'name': 'Latest'},
+            ]}]}}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Contact.objects.count(), 1)
+        self.assertEqual(Contact.objects.get().name, 'Latest')
+
+    @override_settings(ALLOWED_HOSTS=['echo.example.com'], CSRF_TRUSTED_ORIGINS=['https://echo.example.com'], SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True, SECURE_SSL_REDIRECT=True)
+    def test_secure_cookie_login_logout_with_trusted_https_proxy(self):
+        client = APIClient(enforce_csrf_checks=True)
+        headers = {'HTTP_HOST': 'echo.example.com', 'HTTP_X_FORWARDED_PROTO': 'https', 'HTTP_ORIGIN': 'https://echo.example.com'}
+        session = client.get('/api/session/', **headers)
+        self.assertTrue(session.cookies['csrftoken']['secure'])
+        login_result = client.post('/api/login/', {'email': self.admin.email, 'password': 'test-password-long'}, format='json', HTTP_X_CSRFTOKEN=session.json()['csrfToken'], **headers)
+        self.assertEqual(login_result.status_code, 200)
+        self.assertTrue(login_result.cookies['sessionid']['secure'])
+        self.assertTrue(login_result.cookies['sessionid']['httponly'])
+        logout_result = client.post('/api/logout/', {}, format='json', HTTP_X_CSRFTOKEN=login_result.json()['csrfToken'], **headers)
+        self.assertEqual(logout_result.status_code, 200)
+        self.assertFalse(client.get('/api/session/', **headers).json()['authenticated'])
+
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from django.db import close_old_connections, connection, connections
+from django.test import TransactionTestCase
+
+
+class ConcurrentDeliveryTests(TransactionTestCase):
+    setUp = MailroomTests.setUp
+
+    def test_two_workers_cannot_submit_same_mailbox_concurrently(self):
+        if connection.vendor != 'postgresql':
+            self.skipTest('Requires PostgreSQL row locks')
+        launch(self.campaign, self.admin)
+        connected, release = Event(), Event()
+        transport = MagicMock()
+        transport.send_message.return_value = {}
+        def connect(_sender):
+            connected.set()
+            if not release.wait(10):
+                raise RuntimeError('Test did not release SMTP')
+            return transport
+        def worker():
+            close_old_connections()
+            try:
+                send_one(self.sender.pk)
+            finally:
+                connections.close_all()
+        with patch('mailroom.tasks.smtp', side_effect=connect), ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(worker)
+            try:
+                self.assertTrue(connected.wait(10))
+                second = executor.submit(worker)
+                second.result(timeout=10)
+            finally:
+                release.set()
+            first.result(timeout=10)
+        transport.send_message.assert_called_once()
+        self.assertEqual(Outbound.objects.filter(status='accepted').count(), 1)
+
+    def test_login_counters_are_atomic_across_callers(self):
+        from rest_framework.test import APIRequestFactory
+        from rest_framework.request import Request
+        from .api import LoginThrottle
+        def attempt(_index):
+            request = Request(APIRequestFactory().post('/api/login/'))
+            request.user = self.other
+            return LoginThrottle().allow_request(request, None)
+        with patch('mailroom.api.time.time', return_value=120.0), ThreadPoolExecutor(max_workers=8) as executor:
+            outcomes = list(executor.map(attempt, range(30)))
+        self.assertEqual(sum(outcomes), 10)

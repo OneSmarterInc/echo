@@ -91,7 +91,7 @@ jobs:
       - name: Verify API and worker startup
         run: |
           for attempt in $(seq 1 12); do
-            if docker compose exec -T api python -c "import requests; r=requests.get('http://localhost:8000/api/health/', headers={'Host':'echo.your-domain.com','X-Forwarded-Proto':'https'}, timeout=5); r.raise_for_status()" &&
+            if docker compose exec -T api python healthcheck.py api &&
                docker compose exec -T api celery -A config inspect ping --timeout 10; then
               exit 0
             fi

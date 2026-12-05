@@ -29,6 +29,45 @@ class ScheduleWindowsTests(SimpleTestCase):
         self.assertEqual(next_window(self.config, instant),
                          datetime(2026, 3, 15, 6, tzinfo=timezone.utc))
 
+    def test_fall_fold_returns_second_occurrence_when_first_has_ended(self):
+        self.config['timeBlocks'] = [{'day': 6, 'start': '01:15', 'end': '01:30'}]
+        instant = datetime(2026, 11, 1, 5, 45, tzinfo=timezone.utc)
+        self.assertEqual(next_window(self.config, instant), datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc))
+
+    def test_partial_spring_gap_starts_at_first_real_minute(self):
+        self.config['timeBlocks'] = [{'day': 6, 'start': '02:15', 'end': '03:30'}]
+        instant = datetime(2026, 3, 8, 6, 45, tzinfo=timezone.utc)
+        self.assertEqual(next_window(self.config, instant), datetime(2026, 3, 8, 7, tzinfo=timezone.utc))
+
+    def test_fifty_far_windows_are_bounded_and_fast(self):
+        from time import perf_counter
+        self.config['timezone'] = 'UTC'
+        self.config['timeBlocks'] = [{'day': 0, 'start': '09:00', 'end': '10:00'}]
+        instant = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        started = perf_counter()
+        for _ in range(50):
+            self.assertEqual(next_window(self.config, instant), datetime(2026, 12, 7, 9, tzinfo=timezone.utc))
+        elapsed = perf_counter() - started
+        print(f'PERF-201: 50 far-window calculations took {elapsed:.4f}s')
+        self.assertLess(elapsed, 0.2)
+
+    def test_queue_window_cache_is_scoped_by_campaign_and_instant(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from .scheduling import queue_timing
+        instant = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        sender = SimpleNamespace(pk=1, status='Ready')
+        campaign = SimpleNamespace(pk=2, status='Running', config=self.config)
+        job = SimpleNamespace(status='queued', is_reply=False, due_at=instant, enrollment=SimpleNamespace(sender=sender, campaign=campaign))
+        cache = {sender.pk: (instant, '')}
+        with patch('mailroom.scheduling.next_window', return_value=instant) as calculate:
+            for _ in range(50):
+                queue_timing(job, cache)
+            self.assertEqual(calculate.call_count, 1)
+            job.due_at += timedelta(minutes=1)
+            queue_timing(job, cache)
+            self.assertEqual(calculate.call_count, 2)
+
     def test_overlapping_windows_rejected(self):
         config = {**self.config, 'interval': 600, 'steps': [{'subject': 'Hi', 'body': 'Hi', 'delay': 0}],
                   'timeBlocks': [{'day': 0, 'start': '09:00', 'end': '12:00'},

@@ -1,7 +1,9 @@
 from django.urls import path
-from mailroom import api, planning_api, read_api, operations, tracking, maintenance_api
+from mailroom import dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
 
 urlpatterns = [
+    path("api/dashboard/", dashboard_api.dashboard),
+    path("api/recipient-groups/", dashboard_api.groups),
     path('api/account/password/', maintenance_api.change_password),
     path('api/queue/<uuid:identifier>/resolve/', maintenance_api.resolve_uncertain),
     path('api/contacts/<uuid:identifier>/delete/', maintenance_api.remove_contact),

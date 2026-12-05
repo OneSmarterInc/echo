@@ -44,18 +44,39 @@ def in_window(config, instant):
 
 
 def next_window(config, instant):
-    """Scan UTC minutes so skipped/repeated local hours follow real clock time."""
+    """Jump between local dates/blocks; scan minutes only on offset transitions.
+
+    A transition-day fallback preserves real UTC order through folds and gaps
+    without paying minute-by-minute cost for ordinary nights and weekends.
+    """
     if in_window(config, instant):
         return instant
-    cursor = instant.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    # A weekly window can be skipped once at the spring DST transition.
     zone, blocks = ZoneInfo(config['timezone']), time_blocks(config)
-    for _ in range(15 * 24 * 60):
-        local = cursor.astimezone(zone)
-        clock = local.strftime('%H:%M')
-        if any(b['day'] == local.weekday() and b['start'] <= clock < b['end'] for b in blocks):
-            return cursor
-        cursor += timedelta(minutes=1)
+    first = instant.astimezone(zone).date()
+    earliest = instant.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    horizon = earliest + timedelta(days=15)
+    for day_offset in range(16):
+        date = first + timedelta(days=day_offset)
+        daily = [block for block in blocks if block['day'] == date.weekday()]
+        if not daily:
+            continue
+        midnight = datetime.combine(date, datetime.min.time(), tzinfo=zone)
+        tomorrow = midnight + timedelta(days=1)
+        if midnight.utcoffset() != tomorrow.utcoffset():
+            # At most one local day, only for a date with a configured block.
+            cursor = max(earliest, midnight.astimezone(dt_timezone.utc))
+            end = min(horizon, tomorrow.astimezone(dt_timezone.utc))
+            while cursor < end:
+                if in_window(config, cursor):
+                    return cursor
+                cursor += timedelta(minutes=1)
+            continue
+        for block in sorted(daily, key=lambda item: item['start']):
+            start = datetime.combine(date, datetime.strptime(block['start'], '%H:%M').time(), tzinfo=zone).astimezone(dt_timezone.utc)
+            end = datetime.combine(date, datetime.strptime(block['end'], '%H:%M').time(), tzinfo=zone).astimezone(dt_timezone.utc)
+            candidate = max(start, earliest)
+            if candidate < end and candidate <= horizon and in_window(config, candidate):
+                return candidate
     raise ValidationError('No available sending window in the next 15 days.')
 
 
@@ -106,7 +127,10 @@ def queue_timing(job, cache):
     if job.due_at > available:
         available, reason = job.due_at, 'Scheduled message or follow-up delay'
     if not job.is_reply:
-        window = next_window(campaign.config, available)
+        key = ('window', campaign.pk, available)
+        if key not in cache:
+            cache[key] = next_window(campaign.config, available)
+        window = cache[key]
         if window > available:
             available, reason = window, 'Outside selected sending hours'
     return {'nextEligibleAt': available.isoformat(), 'delayReason': reason or 'Ready; waiting for worker'}

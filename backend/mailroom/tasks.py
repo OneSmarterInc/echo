@@ -189,14 +189,25 @@ def send_one(sender_id):
             Outbound.objects.filter(enrollment_id=job.enrollment_id, status='queued', is_reply=False).update(status='cancelled')
         if 500 <= code < 600 and enhanced and enhanced.startswith('5.1.'):
             Suppression.objects.get_or_create(email=job.enrollment.email, defaults={'reason': f'Recipient address rejected ({evidence})'})
-    except smtplib.SMTPResponseException as exc:
+    except smtplib.SMTPSenderRefused as exc:
         evidence, _ = smtp_evidence(exc.smtp_code, exc.smtp_error)
         mailbox_fault = True
         job.status = 'queued'
         job.due_at = timezone.now()+timedelta(minutes=10*min(job.attempts, 3))
         job.error = f'Mailbox submission rejected ({evidence}). Message retained for retry.'
-        if isinstance(exc, smtplib.SMTPSenderRefused) and 500 <= exc.smtp_code < 600:
+        if 500 <= exc.smtp_code < 600:
             mailbox_status = 'Paused'
+    except smtplib.SMTPResponseException as exc:
+        evidence, _ = smtp_evidence(exc.smtp_code, exc.smtp_error)
+        # DATA refusal is a known rejection, not an uncertain submission or
+        # proof of a broken mailbox. Bound retries without globally blocking it.
+        mailbox_fault = not isinstance(exc, smtplib.SMTPDataError)
+        job.status = 'queued' if job.attempts < 3 else 'failed'
+        job.due_at = timezone.now()+timedelta(minutes=10*min(job.attempts, 3))
+        job.error = f'Message submission rejected ({evidence}). ' + ('Retry limit reached.' if job.status == 'failed' else 'Waiting for retry.')
+        if job.status == 'failed':
+            Enrollment.objects.filter(pk=job.enrollment_id).update(stopped=True)
+            Outbound.objects.filter(enrollment_id=job.enrollment_id, status='queued', is_reply=False).update(status='cancelled')
     except Exception:
         mailbox_fault = True
         job.status = 'uncertain' if submitted else 'queued'

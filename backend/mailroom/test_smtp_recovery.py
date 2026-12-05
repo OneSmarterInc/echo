@@ -64,30 +64,28 @@ class SMTPRecoveryTests(TestCase):
         self.assertIn('5.7.1', job.error)
         self.assertEqual(operations_report()['blockedMailboxCount'], 1)
 
-    def test_three_data_errors_pause_and_recovery_resets_breaker(self):
-        job = self.start()
-        with patch('mailroom.tasks.smtp') as connect:
-            connect.return_value.send_message.side_effect = smtplib.SMTPDataError(554, b'5.7.1 blocked')
-            for count in range(1, 4):
-                self.advance()
-                send_one(self.sender.pk)
-                self.sender.refresh_from_db()
-                job.refresh_from_db()
-                self.assertEqual(job.status, 'queued')
-                self.assertEqual(self.sender.consecutive_send_failures, count)
-                self.assertEqual(self.sender.status, 'Paused' if count == 3 else 'Ready')
-            self.advance()
-            send_one(self.sender.pk)
-            self.assertEqual(connect.call_count, 3)
-        Sender.objects.filter(pk=self.sender.pk).update(status='Ready')
-        with patch('mailroom.tasks.smtp') as connect:
-            connect.return_value.send_message.return_value = {}
-            send_one(self.sender.pk)
-        self.sender.refresh_from_db()
-        job.refresh_from_db()
-        self.assertEqual(job.status, 'accepted')
-        self.assertEqual(job.error, '')
-        self.assertEqual(self.sender.consecutive_send_failures, 0)
+    def test_data_rejections_stop_after_three_attempts_without_pausing_mailbox(self):
+        for code, detail in [(552, b'5.3.4 too large'), (554, b'5.7.1 content refused'), (451, b'4.3.0 temporary')]:
+            with self.subTest(code=code):
+                Outbound.objects.all().delete()
+                self.campaign.enrollments.all().delete()
+                job = self.start()
+                with patch('mailroom.tasks.smtp') as connect:
+                    connect.return_value.send_message.side_effect = smtplib.SMTPDataError(code, detail)
+                    for attempt in range(1, 7):
+                        self.advance()
+                        send_one(self.sender.pk)
+                        job.refresh_from_db()
+                        self.sender.refresh_from_db()
+                        self.assertEqual(job.status, 'queued' if attempt < 3 else 'failed')
+                        self.assertEqual(self.sender.status, 'Ready')
+                    self.assertEqual(connect.call_count, 3)
+                self.assertEqual(job.attempts, 3)
+                job.enrollment.refresh_from_db()
+                self.assertTrue(job.enrollment.stopped)
+                self.assertIn(str(code), job.error)
+                self.assertFalse(Suppression.objects.exists())
+                self.assertFalse(Outbound.objects.filter(step=1).exists())
 
     def test_recipient_policy_and_unknown_5xx_do_not_suppress(self):
         for detail in [b'5.7.1 relay denied', b'rejected without enhanced code', b'5.2.2 mailbox full']:

@@ -24,6 +24,7 @@ jobs:
       POSTGRES_HOST: localhost
       REDIS_URL: redis://localhost:6379/0
       ECHO_DEBUG: "1"
+      PUBLIC_URL: https://echo.example.com
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,8 +32,6 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - name: Python correctness lint
         run: ruff check backend
-      - name: Format new validation modules
-        run: ruff format --check backend/mailroom/serializers.py backend/mailroom/test_validation.py backend/mailroom/test_plan.py backend/mailroom/test_security.py
       - run: pip check
       - run: python backend/manage.py makemigrations --check --dry-run
       - run: python backend/manage.py test mailroom
@@ -41,6 +40,9 @@ jobs:
           ECHO_DEBUG: "0"
           PUBLIC_URL: https://echo.example.com
           ALLOWED_HOSTS: echo.example.com
+      - name: Format new validation modules
+        run: ruff format --check backend/mailroom/serializers.py backend/mailroom/test_validation.py backend/mailroom/test_plan.py backend/mailroom/test_security.py
+        if: ${{ !cancelled() }}
   dependencies:
     runs-on: ubuntu-latest
     steps:

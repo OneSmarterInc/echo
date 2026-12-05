@@ -144,6 +144,7 @@ class ConfigSerializer(SendingOptionsSerializer):
         validate_sending_options(attrs)
         if attrs.get('imageTracking'):
             from .tracking import validate_tracking_origin
+
             validate_tracking_origin()
         if attrs['windowStart'] >= attrs['windowEnd']:
             raise serializers.ValidationError({'windowEnd': 'Must be after the start time.'})

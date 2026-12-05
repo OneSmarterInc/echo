@@ -22,6 +22,7 @@ from .api import LoginThrottle
 def private_response(request, data):
     response = Response({**data, 'csrfToken': get_token(request)})
     response['Cache-Control'] = 'no-store'
+    response['Pragma'] = 'no-cache'
     return response
 
 

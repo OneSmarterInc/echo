@@ -45,7 +45,7 @@ curl --fail --silent --show-error https://backend.echo.onesmarter.com/api/health
 
 If a step fails, leave maintenance enabled and diagnose before restarting. This adds migration 0011; it does not delete existing rows. Do not downgrade to a build that bypasses TOTP as an ordinary rollback. Restore only through the established tested recovery procedure, or forward-fix under maintenance.
 
-After the matching frontend is deployed at https://echo.onesmarter.com, refresh the browser and sign in as Ammar with the existing password. Add the displayed setup key to a TOTP authenticator (time-based, six digits, 30-second interval). Submit its code and save the eight recovery codes privately. Each recovery code works once. Keep server and phone clocks synchronized.
+After the matching frontend is deployed at https://echo.onesmarter.com, refresh the browser and sign in as Ammar with the existing password. Scan the displayed QR code (generated locally in the browser), or expand the manual setup key and add it to a TOTP authenticator (time-based, six digits, 30-second interval). Submit its code and save the eight recovery codes privately. Each recovery code works once. Keep server and phone clocks synchronized.
 
 ## Promotion only
 

@@ -20,6 +20,17 @@ from .transport import imap as imap
 logger = logging.getLogger(__name__)
 
 
+def smtp_evidence(code, response):
+    text = response.decode('utf-8', errors='replace') if isinstance(response, bytes) else str(response)
+    match = re.search(r'(?<![\d.])([245]\.\d{1,3}\.\d{1,3})(?![\d.])', text)
+    enhanced = match.group(1) if match else None
+    return f"SMTP {code}; enhanced {enhanced or 'not supplied'}", enhanced
+
+
+class MessageBuildError(Exception):
+    pass
+
+
 def queued_candidates(
     sender: Sender, campaign_ids: list[UUID], now: datetime,
 ) -> Iterator[Outbound]:
@@ -57,11 +68,11 @@ def dispatch():
     from .models import CampaignPreparation
     from .preparation import prepare_campaign
     for campaign_id in CampaignPreparation.objects.filter(status='pending').values_list('campaign_id', flat=True).iterator():
-        prepare_campaign.delay(str(campaign_id))
+        prepare_campaign.apply_async(args=[str(campaign_id)], expires=30)
     # A process death after submission never causes an automatic duplicate.
     Outbound.objects.filter(status='sending', attempted_at__lt=timezone.now()-timedelta(minutes=5)).update(status='uncertain', error='Submission interrupted. Review provider records before retrying.')
     for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True):
-        send_one.delay(str(sender_id))
+        send_one.apply_async(args=[str(sender_id)], expires=30)
     for campaign in Campaign.objects.filter(status__in=['Running', 'Scheduled']):
         jobs = Outbound.objects.filter(enrollment__campaign=campaign, is_reply=False)
         if jobs.exists() and not jobs.filter(status__in=['queued', 'sending', 'uncertain', 'preparing', 'prepared']).exists():
@@ -77,11 +88,12 @@ def send_one(sender_id):
             return
         if Outbound.objects.filter(enrollment__sender=sender, status='sending').exists():
             return
-        day = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        used = Outbound.objects.filter(enrollment__sender=sender, attempted_at__gte=day).exclude(status='queued').count()
-        if used >= sender.limit:
-            return
         now = timezone.now()
+        from .scheduling import mailbox_available
+        from .models import SendReservation
+        available, _ = mailbox_available(sender, now)
+        if available > now:
+            return
         eligible_campaigns = [c.id for c in Campaign.objects.filter(
             status__in=['Running', 'Scheduled'], senders=sender
         ) if allowed_time(c.config, now)]
@@ -107,16 +119,27 @@ def send_one(sender_id):
         job.status = 'sending'
         job.image_tracking = not job.is_reply and job.enrollment.campaign.config.get('imageTracking', False)
         job.read_receipt_requested = not job.is_reply and job.enrollment.campaign.config.get('requestReadReceipt', False)
+        previous_attempted_at = job.attempted_at
         job.attempts += 1
         job.attempted_at = timezone.now()
         job.save(update_fields=['status', 'attempts', 'attempted_at', 'read_receipt_requested', 'image_tracking'])
         from .services import sending_pause
-        sender.next_send_at = timezone.now() + timedelta(seconds=sending_pause(job.enrollment.campaign.config))
+        sender.next_send_at = timezone.now() + timedelta(seconds=max(sender.min_interval, sending_pause(job.enrollment.campaign.config)))
         sender.save(update_fields=['next_send_at'])
+        reservation = SendReservation.objects.create(sender=sender, reserved_at=job.attempted_at)
     # Commit 'sending' before network I/O; all other workers respect the reservation.
     client = None
     submitted = False
+    mailbox_fault = False
+    mailbox_status = None
+    auth_failure = False
+    recipient_response = False
     try:
+        try:
+            message = build_message(job)
+            message.as_bytes()  # Validate MIME/header serialization before opening SMTP.
+        except Exception as exc:
+            raise MessageBuildError() from exc
         client = smtp(sender)
         job.refresh_from_db()
         job.enrollment.refresh_from_db()
@@ -132,7 +155,6 @@ def send_one(sender_id):
             job.status = 'queued'
             job.error = 'Sending window closed before submission; waiting for the next window.'
         else:
-            message = build_message(job)
             submitted = True
             dsn = client.has_extn('dsn')
             refused = client.send_message(message, from_addr=sender.email, to_addrs=[job.enrollment.email],
@@ -141,25 +163,44 @@ def send_one(sender_id):
             if refused:
                 raise smtplib.SMTPRecipientsRefused(refused)
             job.status = 'accepted'
+            job.error = ''
             job.sent_at = timezone.now()
-    except smtplib.SMTPAuthenticationError:
+    except MessageBuildError:
         job.status = 'failed'
-        job.error = 'Mailbox authentication failed.'
-        Sender.objects.filter(id=sender.id).update(status='Not connected', error=job.error)
+        job.error = 'Message build failed before submission. Review message content and sender details; no email was sent.'
+        logger.warning('Message build failed for outbound %s', job.id)
+    except smtplib.SMTPAuthenticationError as exc:
+        evidence, _ = smtp_evidence(exc.smtp_code, exc.smtp_error)
+        job.status = 'queued'
+        job.attempts -= 1
+        job.attempted_at = previous_attempted_at
+        job.error = f'Mailbox authentication failed ({evidence}). Waiting for reconnection.'
+        mailbox_status, auth_failure = 'Not connected', True
     except smtplib.SMTPRecipientsRefused as exc:
-        temporary = all(400 <= code < 500 for code, _ in exc.recipients.values())
+        recipient_response = True
+        code, response = next(iter(exc.recipients.values()))
+        evidence, enhanced = smtp_evidence(code, response)
+        temporary = 400 <= code < 500
         job.status = 'queued' if temporary and job.attempts < 3 else 'failed'
         job.due_at = timezone.now()+timedelta(minutes=10*job.attempts)
-        job.error = 'Recipient rejected during SMTP submission.'
-        if not temporary:
-            Suppression.objects.get_or_create(email=job.enrollment.email, defaults={'reason': 'Recipient rejected'})
+        job.error = f'Recipient rejected ({evidence}).'
+        if job.status == 'failed':
+            Enrollment.objects.filter(pk=job.enrollment_id).update(stopped=True)
+            Outbound.objects.filter(enrollment_id=job.enrollment_id, status='queued', is_reply=False).update(status='cancelled')
+        if 500 <= code < 600 and enhanced and enhanced.startswith('5.1.'):
+            Suppression.objects.get_or_create(email=job.enrollment.email, defaults={'reason': f'Recipient address rejected ({evidence})'})
     except smtplib.SMTPResponseException as exc:
-        job.status = 'queued' if 400 <= exc.smtp_code < 500 and job.attempts < 3 else 'failed'
-        job.due_at = timezone.now()+timedelta(minutes=10*job.attempts)
-        job.error = f'SMTP response {exc.smtp_code}.'
+        evidence, _ = smtp_evidence(exc.smtp_code, exc.smtp_error)
+        mailbox_fault = True
+        job.status = 'queued'
+        job.due_at = timezone.now()+timedelta(minutes=10*min(job.attempts, 3))
+        job.error = f'Mailbox submission rejected ({evidence}). Message retained for retry.'
+        if isinstance(exc, smtplib.SMTPSenderRefused) and 500 <= exc.smtp_code < 600:
+            mailbox_status = 'Paused'
     except Exception:
-        job.status = 'uncertain' if submitted else ('queued' if job.attempts < 3 else 'failed')
-        job.due_at = timezone.now()+timedelta(minutes=10*job.attempts)
+        mailbox_fault = True
+        job.status = 'uncertain' if submitted else 'queued'
+        job.due_at = timezone.now()+timedelta(minutes=10*min(job.attempts, 3))
         job.error = 'Submission outcome uncertain; review required.' if submitted else 'Connection failed before submission.'
         logger.warning('Mail transport failed for outbound %s, status %s', job.id, job.status)
     finally:
@@ -169,8 +210,23 @@ def send_one(sender_id):
             except Exception:
                 logger.warning('SMTP connection cleanup failed for outbound %s', job.id)
     with transaction.atomic():
+        # Persist mailbox state and job outcome together while holding the shared lock.
+        current_sender = Sender.objects.select_for_update().get(pk=sender.pk)
+        if auth_failure:
+            reservation.delete()
+            current_sender.next_send_at = None
+        if mailbox_fault:
+            current_sender.consecutive_send_failures += 1
+            if current_sender.consecutive_send_failures >= 3:
+                mailbox_status = 'Paused'
+        elif job.status == 'accepted' or recipient_response:
+            current_sender.consecutive_send_failures = 0
+        if mailbox_status:
+            current_sender.status = mailbox_status
+            current_sender.error = (job.error + (' Sending paused; review provider settings and test the connection before resuming.' if mailbox_status == 'Paused' else ''))[:200]
+        current_sender.save(update_fields=['status', 'error', 'next_send_at', 'consecutive_send_failures'])
         # Preserve tracking events received while SMTP submission was in flight.
-        job.save(update_fields=['status', 'error', 'due_at', 'sent_at'])
+        job.save(update_fields=['status', 'error', 'due_at', 'sent_at', 'attempts', 'attempted_at'])
         if job.status == 'accepted' and not job.is_reply:
             from .services import schedule_next
             schedule_next(job.enrollment)
@@ -228,7 +284,7 @@ def sync_all():
     from .models import OperationalHeartbeat
     OperationalHeartbeat.objects.update_or_create(name='mailbox-dispatch', defaults={'seen_at': timezone.now()})
     for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True).iterator():
-        sync_sender.delay(str(sender_id))
+        sync_sender.apply_async(args=[str(sender_id)], expires=55)
 
 
 @shared_task

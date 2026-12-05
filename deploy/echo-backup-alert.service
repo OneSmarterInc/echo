@@ -1,0 +1,8 @@
+[Unit]
+Description=Notify Echo administrators of backup failure
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/echo/operations.env
+Environment="ECHO_MONITOR_FAILURE=Daily backup failed; inspect host journal."
+ExecStart=/bin/bash /opt/echo/deploy/monitor.sh

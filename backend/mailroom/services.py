@@ -1,6 +1,6 @@
+from .personalization import first_name
 import uuid
 import secrets
-from zoneinfo import ZoneInfo
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from .models import Campaign, Enrollment, Outbound
@@ -21,9 +21,8 @@ def start_time(config):
 
 
 def allowed_time(config, now):
-    local = now.astimezone(ZoneInfo(config['timezone']))
-    days = range(5) if config.get('weekdays', True) else config.get('sendingDays', range(7))
-    return local.weekday() in days and config['windowStart'] <= local.strftime('%H:%M') < config['windowEnd']
+    from .scheduling import in_window
+    return in_window(config, now)
 
 
 def sending_pause(config):
@@ -36,7 +35,7 @@ def sending_pause(config):
 
 def make_outbound(enrollment, index, due, occurrence=1):
     step = enrollment.campaign.config['steps'][index]
-    first = enrollment.name.split(' ')[0] or 'there'
+    first = first_name(enrollment.name)
     body = step['body'].replace('{{first_name}}', first)
     subject = step['subject'].replace('{{first_name}}', first)
     return Outbound.objects.get_or_create(enrollment=enrollment, step=index, occurrence=occurrence, defaults={
@@ -54,7 +53,7 @@ def next_slot(enrollment, jobs):
     sent = [j.sent_at for j in jobs if not j.is_reply and j.status == 'accepted' and j.sent_at]
     anchor = max(sent) if sent else None
     from django.utils import timezone
-    from datetime import timedelta
+    from .scheduling import followup_due
     for index, step in enumerate(enrollment.campaign.config['steps']):
         for occurrence in range(1, step.get('sendCount', 1) + 1):
             existing = by_slot.get((index, occurrence))
@@ -63,7 +62,7 @@ def next_slot(enrollment, jobs):
             if existing and not (existing.status == 'cancelled' and existing.error == 'Removed by campaign edit.'):
                 return None
             days = step.get('repeatDelay', 1) if occurrence > 1 else step.get('delay', 0)
-            due = anchor + timedelta(days=days) if anchor else start_time(enrollment.campaign.config)
+            due = followup_due(enrollment.campaign.config, anchor, days) if anchor else start_time(enrollment.campaign.config)
             return index, occurrence, max(timezone.now(), due, start_time(enrollment.campaign.config)), existing
     return None
 
@@ -75,7 +74,7 @@ def schedule_next(enrollment):
         index, occurrence, due, existing = slot
         if existing:
             step = enrollment.campaign.config['steps'][index]
-            first = enrollment.name.split(' ')[0] or 'there'
+            first = first_name(enrollment.name)
             existing.subject = step['subject'].replace('{{first_name}}', first)
             existing.body = step['body'].replace('{{first_name}}', first)
             existing.html = render_html(step.get('html', ''), step.get('css', ''), first, step) if step.get('format') == 'html' else ''
@@ -106,7 +105,7 @@ def launch(campaign: Campaign, user):
     for count, contact in enumerate(eligible_contacts(config, user), start=1):
         sender = senders[(count-1) % len(senders)]
         enrollment = Enrollment(campaign=campaign, sender=sender, email=contact.email, name=contact.name, company=contact.company)
-        first = contact.name.split(' ')[0] or 'there'
+        first = first_name(contact.name)
         enrollments.append(enrollment)
         jobs.append(Outbound(enrollment=enrollment, step=0, message_id=f'<{uuid.uuid4()}@{sender.email.split("@")[1]}>',
                              due_at=due, subject=step['subject'].replace('{{first_name}}', first),

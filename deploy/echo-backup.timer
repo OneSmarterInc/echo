@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up Echo to encrypted off-host storage
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+Persistent=true
+Unit=echo-backup.service
+
+[Install]
+WantedBy=timers.target

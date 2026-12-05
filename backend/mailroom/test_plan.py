@@ -173,7 +173,7 @@ class RiskPlanTests(TestCase):
         response = self.client.get('/api/state/')
         self.assertIn(str(self.campaign.id), [c['id'] for c in response.json()['campaigns']])
 
-    def test_server_preview_excludes_recent_without_exposing_timestamps(self):
+    def test_server_preview_allows_recent_without_exposing_timestamps(self):
         group = Group.objects.create(owner=self.owner, name='QA')
         Contact.objects.create(group=group, email=self.enrollment.email)
         self.job.status = 'accepted'
@@ -186,8 +186,10 @@ class RiskPlanTests(TestCase):
             format='json',
         )
         self.assertEqual(preview.status_code, 200)
-        self.assertEqual(preview.json()['count'], 0)
-        self.assertNotIn('lastContact', response.json()['groups'][0]['contacts'][0])
+        self.assertEqual(preview.json()['count'], 1)
+        self.assertEqual(response.json()['groups'][0]['contacts'], [])
+        detail = self.client.get(f'/api/read/groups/{group.pk}/contacts/').json()
+        self.assertNotIn('lastContact', detail['items'][0])
 
     def test_ambiguous_and_nonexistent_local_start_are_rejected(self):
         from rest_framework.exceptions import ValidationError

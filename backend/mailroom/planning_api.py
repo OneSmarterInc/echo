@@ -11,7 +11,7 @@ from django.utils import timezone
 class AudienceRequest(serializers.Serializer):
     groupIds = ids()
     senderIds = ids(required=False, default=list)
-    excludeRecent = Boolean(default=True)
+    excludeRecent = Boolean(default=False)
     timezone = Zone(max_length=100, default='UTC')
     start = Start(allow_blank=True, default='')
 
@@ -29,7 +29,7 @@ def preview_audience(request):
     result['timezone'] = config['timezone']
     from .api import sender_scope
     result['senders'] = [
-        {'id': str(sender.pk), 'email': sender.email, 'status': sender.status, 'limit': sender.limit}
+        {'id': str(sender.pk), 'email': sender.email, 'status': sender.status, 'limit': sender.limit, 'hourlyLimit': sender.hourly_limit, 'minInterval': sender.min_interval}
         for sender in sender_scope(request.user).filter(pk__in=config['senderIds'], status='Ready').order_by('pk')
     ]
     return Response(result)

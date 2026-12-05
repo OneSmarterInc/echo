@@ -1,0 +1,17 @@
+[run]
+branch = True
+source = backend/mailroom
+omit =
+    */migrations/*
+    */test_*.py
+    */tests.py
+
+[report]
+show_missing = True
+skip_covered = False
+
+[xml]
+output = outputs/coverage.xml
+
+[html]
+directory = outputs/coverage-html

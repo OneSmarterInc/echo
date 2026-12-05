@@ -10,6 +10,8 @@ work/
 *.sqlite3
 *.sqlite3-*
 outputs/
+.coverage
+.coverage.*
 *.pem
 *.key
 frontend/

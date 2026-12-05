@@ -1,3 +1,4 @@
+from .personalization import first_name
 """Edit paused campaign plans without discarding the submission ledger."""
 from django.db import transaction
 from django.utils import timezone
@@ -44,7 +45,7 @@ def revise_campaign(campaign, config, name):
         if slot:
             index, occurrence, due, job = slot
             step = config['steps'][index]
-            first = enrollment.name.split(' ')[0] or 'there'
+            first = first_name(enrollment.name)
             if job is None:
                 job = Outbound(enrollment=enrollment, step=index, occurrence=occurrence,
                                message_id=f'<{uuid.uuid4()}@{enrollment.sender.email.split("@")[1]}>')

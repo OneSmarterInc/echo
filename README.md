@@ -45,13 +45,15 @@ Sign in with the administrator created above. Add a sender and save its credenti
 
 Accepted means the sending SMTP server accepted responsibility, not that the recipient inbox received the message. Echo requests DSNs when the server advertises support and matches delivery reports to the portal Message-ID and recipient. Unsupported/missing reports remain unconfirmed. Replies overlap delivery counts. No open-pixel success claims are made.
 
-A failed connection before submission can retry up to three attempts. Explicit temporary SMTP rejection can retry with backoff. If a network interruption makes acceptance ambiguous, the job is held as `uncertain` and is never automatically retried. Review provider records before manually resolving it; no automatic uncertain-message retry UI is provided. Sending limits reset at UTC midnight and include reserved/attempted jobs conservatively. Pacing does not guarantee inbox placement or prevent provider blocks.
+Mailbox faults retain queued messages and pause the mailbox after repeated failures; see `docs/SMTP_RECOVERY.md`. Ambiguous submissions remain held until an owner/admin reviews provider records in Sending Queue, records a note, and marks the message sent (with the provider timestamp) or not sent (eligible for retry). No automatic uncertain retry occurs. Sender budgets use rolling hourly/24-hour windows and shared pacing; these do not guarantee inbox placement.
+
+Settings includes a current-password-verified password change that keeps this session and invalidates other sessions. Email-based reset remains pending a system mailbox. Group owners/admins can remove individual contacts without changing existing campaign enrollment. Administrators can remove mistaken suppressions with an audit reason; unsubscribe entries remain protected. Suppression removal never restarts historical failed or cancelled messages.
 
 Unsubscribe GET displays a confirmation page; POST suppresses the address globally and cancels queued outreach. A valid reply stops follow-ups. An already-submitted message cannot be recalled. IMAP scans INBOX; if your provider routes replies or delivery reports to another folder, configure routing to INBOX before relying on detection. Messages over 5 MB are skipped by the synchronizer. Attachments are not imported. Replies without matching reference headers are not auto-associated.
 
 ## Security and operations
 
-- Credentials use Fernet authenticated encryption; the key is supplied through the deployment environment, never returned by the API. Losing the key makes stored mailbox passwords unrecoverable. Key rotation requires re-encryption under a controlled maintenance procedure.
+- Credentials use Fernet authenticated encryption; the key is supplied through the deployment environment, never returned by the API. Losing the key makes stored mailbox passwords unrecoverable. Key rotation supports comma-separated keys (newest first) and the transactional `rotate_credentials` command; see `docs/OPERATIONS_SETUP.md`.
 - Mail server connections are restricted to an administrator-maintained host allowlist and public IP resolution. TLS certificates are verified. The allowlist must contain trusted provider hosts only.
 - HTML preview runs in a sandboxed iframe with restrictive CSP. Script, form, navigation, and remote resource access are blocked. Browser preview is not an email-client compatibility guarantee.
 - Role changes and deactivations are server enforced. Final-admin protection prevents lockout. Recipient groups and templates belong to their creator; admins can see all. Suppression is workspace-wide.
@@ -104,3 +106,17 @@ On this Windows/Ubuntu-24.04 WSL setup:
 ```
 
 For later Vercel/AWS integration, keep browser API calls same-origin with a Vercel `/api/` external rewrite to the AWS API. Set `CSRF_TRUSTED_ORIGINS` to the frontend HTTPS origin and `ALLOWED_HOSTS` to the API proxy hostnames. `PUBLIC_URL` must be the publicly reachable origin used for unsubscribe links. Exact domains and live cookie/CSRF verification are intentionally deferred.
+
+
+## Operational hardening
+
+All API state and write responses are compact by default. See `docs/MUTATION_CONTRACT.md` for absent-field semantics, `docs/OPERATIONS_SETUP.md` for health/migration dependencies, alert SMTP, admin opt-in, and encrypted off-host backup timers, and `docs/TRACKING_DECISION.md` for the owner-approved review-before-deletion policy. These deployment templates are not proof of live alert delivery or off-host recovery.
+
+
+## Login proxy trust and campaign opt-out
+
+See `docs/P1_RELEASE_CHECKLIST.md` for trusted proxy rollout, CI acceptance, and the owner-approved campaign-only opt-out. Campaign emails include a small **Unsubscribe.** link and one-click headers; portal replies do not. Public HTTPS `PUBLIC_URL` is required outside development. Existing queued messages receive the footer when built after deployment.
+
+## P2 operations and privacy
+
+See [the operations runbook](docs/RUNBOOK.md), [privacy decisions](docs/PRIVACY_DECISIONS.md), and [P2 verification](docs/P2_VERIFICATION.md). Coverage reports are uploaded by CI without a minimum threshold.

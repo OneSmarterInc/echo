@@ -19,6 +19,8 @@ class Command(BaseCommand):
         now = timezone.now()
         cutoff = now - timedelta(days=days)
         self.stdout.write(json.dumps({
+            'imageLoadTimestamps': Outbound.objects.filter(first_image_load_at__lt=cutoff).count(),
+            'readReceiptTimestamps': Outbound.objects.filter(read_receipt_at__lt=cutoff).count(),
             'mode': 'review-only', 'cutoff': cutoff.isoformat(),
             'incomingMessages': Incoming.objects.filter(received_at__lt=cutoff).count(),
             'submittedMessages': Outbound.objects.filter(sent_at__lt=cutoff).count(),

@@ -78,7 +78,7 @@ class PerformanceJourneyTests(TestCase):
         self.assertEqual(len(first['queue']), 50)
         self.assertFalse({j['id'] for j in first['queue']} & {j['id'] for j in second['queue']})
 
-    def test_recent_boundaries_match_launch_without_history_disclosure(self):
+    def test_recent_history_does_not_block_launch_or_disclose_history(self):
         now = datetime(2026, 12, 2, 12, tzinfo=dt_timezone.utc)
         Contact.objects.all().delete()
         for day in [0, 29, 30, 31]:
@@ -91,11 +91,10 @@ class PerformanceJourneyTests(TestCase):
         self.campaign.config = config
         self.campaign.save()
         summary = audience_summary(config, self.admin, now)
-        self.assertEqual(summary['count'], 1)
-        self.assertEqual(summary['recent'], 3)
-        with patch('mailroom.audience.timezone.now', return_value=now):
-            launch(self.campaign, self.admin)
-        self.assertEqual(list(self.campaign.enrollments.values_list('email', flat=True)), ['day31@example.com'])
+        self.assertEqual(summary['count'], 4)
+        self.assertEqual(summary['recent'], 0)
+        launch(self.campaign, self.admin)
+        self.assertEqual(set(self.campaign.enrollments.values_list('email', flat=True)), {f'day{day}@example.com' for day in [0, 29, 30, 31]})
         self.assertNotIn('Private', json.dumps(summary))
 
     def test_schedule_uses_selected_zone_and_rejects_dst_gaps_and_folds(self):
@@ -162,12 +161,12 @@ class PerformanceJourneyTests(TestCase):
             connect.assert_not_called()
 
     def test_dispatch_uses_independent_tasks(self):
-        with patch('mailroom.tasks.sync_sender.delay') as queued:
+        with patch('mailroom.tasks.sync_sender.apply_async') as queued:
             sync_all()
-            queued.assert_called_once_with(str(self.sender.pk))
-        with patch('mailroom.tasks.send_one.delay') as queued:
+            queued.assert_called_once_with(args=[str(self.sender.pk)], expires=55)
+        with patch('mailroom.tasks.send_one.apply_async') as queued:
             dispatch()
-            queued.assert_called_once_with(str(self.sender.pk))
+            queued.assert_called_once_with(args=[str(self.sender.pk)], expires=30)
 
     def test_retention_is_read_only_and_preserves_suppression(self):
         launch(self.campaign, self.admin)

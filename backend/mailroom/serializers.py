@@ -108,6 +108,23 @@ class StepSerializer(DesignSerializer):
 
 
 def validate_sending_options(attrs):
+    blocks = attrs.get('timeBlocks', [])
+    if len(blocks) > 28:
+        raise serializers.ValidationError({'timeBlocks': 'Use at most 28 windows.'})
+    for index, block in enumerate(blocks):
+        if block['start'] >= block['end']:
+            raise serializers.ValidationError(
+                {'timeBlocks': 'Each window must end after it starts.'}
+            )
+        if any(
+            other['day'] == block['day']
+            and other['start'] < block['end']
+            and block['start'] < other['end']
+            for other in blocks[:index]
+        ):
+            raise serializers.ValidationError(
+                {'timeBlocks': 'Time windows on the same day cannot overlap.'}
+            )
     days = attrs.get('sendingDays')
     if days is not None and len(set(days)) != len(days):
         raise serializers.ValidationError({'sendingDays': 'Choose each day only once.'})
@@ -119,7 +136,14 @@ def validate_sending_options(attrs):
     return attrs
 
 
+class TimeBlockSerializer(serializers.Serializer):
+    day = Integer(min_value=0, max_value=6)
+    start = Clock()
+    end = Clock()
+
+
 class SendingOptionsSerializer(serializers.Serializer):
+    timeBlocks = TimeBlockSerializer(many=True, required=False, allow_empty=True)
     imageTracking = Boolean(required=False)
     requestReadReceipt = Boolean(required=False)
     sendingDays = serializers.ListField(
@@ -137,10 +161,11 @@ class ConfigSerializer(SendingOptionsSerializer):
     windowEnd = Clock()
     interval = Integer(min_value=30, max_value=86400)
     weekdays = Boolean(default=True)
-    excludeRecent = Boolean(default=True)
+    excludeRecent = Boolean(default=False)
     start = Start(allow_blank=True, default='')
 
     def validate(self, attrs):
+        attrs['excludeRecent'] = False  # Legacy clients cannot re-enable the removed cooldown.
         validate_sending_options(attrs)
         if attrs.get('imageTracking'):
             from .tracking import validate_tracking_origin
@@ -165,14 +190,24 @@ class ConfigSerializer(SendingOptionsSerializer):
 class ContactSerializer(serializers.Serializer):
     id = Identifier(required=False)
     email = Email()
-    name = Text(max_length=200, allow_blank=True, default='')
-    company = Text(max_length=200, allow_blank=True, default='')
+    name = Text(max_length=200, allow_blank=True, required=False)
+    company = Text(max_length=200, allow_blank=True, required=False)
+
+    def validate_name(self, value):
+        from .personalization import clean_contact_text
+
+        return clean_contact_text(value)
+
+    def validate_company(self, value):
+        from .personalization import clean_contact_text
+
+        return clean_contact_text(value)
 
 
 class GroupSerializer(serializers.Serializer):
     id = Identifier()
     name = Text(max_length=150)
-    description = Text(max_length=300, allow_blank=True, default='')
+    description = Text(max_length=300, allow_blank=True, required=False)
     contacts = serializers.ListField(child=ContactSerializer(), max_length=50000, default=list)
 
 
@@ -201,6 +236,8 @@ class SenderSerializer(serializers.Serializer):
     imap = Text(max_length=253, required=False)
     port = Integer(min_value=1, max_value=65535, required=False)
     limit = Integer(min_value=1, max_value=10000, required=False)
+    hourlyLimit = Integer(min_value=1, max_value=10000, required=False)
+    minInterval = Integer(min_value=30, max_value=86400, required=False)
     status = serializers.ChoiceField(choices=['Ready', 'Paused', 'Not connected'], required=False)
     password = Text(max_length=4096, trim_whitespace=False, required=False, allow_blank=True)
     signatureHtml = Text(max_length=50000, trim_whitespace=False, allow_blank=True, required=False)
@@ -213,6 +250,7 @@ class SenderSerializer(serializers.Serializer):
 
 
 class AccountSerializer(serializers.Serializer):
+    receiveAlerts = Boolean(required=False)
     id = Text(max_length=255, required=False)
     name = Text(max_length=150, allow_blank=True, required=False)
     email = Email()
@@ -242,6 +280,7 @@ class CampaignSerializer(SendingOptionsSerializer):
     start = Start(allow_blank=True, required=False)
 
     def validate(self, attrs):
+        attrs['excludeRecent'] = False  # Legacy clients cannot re-enable the removed cooldown.
         validate_sending_options(attrs)
         if (
             all(key in attrs for key in ['windowStart', 'windowEnd'])
@@ -271,7 +310,7 @@ class DraftSerializer(CampaignSerializer):
     windowEnd = Clock(default='17:00')
     interval = Integer(min_value=30, max_value=86400, default=90)
     weekdays = Boolean(default=True)
-    excludeRecent = Boolean(default=True)
+    excludeRecent = Boolean(default=False)
     start = Start(allow_blank=True, default='')
 
     def validate(self, attrs):

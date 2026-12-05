@@ -1,3 +1,4 @@
+from .personalization import first_name
 """Render large HTML launches in restartable, bounded batches before releasing mail."""
 import uuid
 from datetime import timedelta
@@ -21,7 +22,7 @@ def prepare_campaign(campaign_id):
         batch = list(Outbound.objects.filter(enrollment__campaign_id=campaign_id, status='preparing').select_related('enrollment').order_by('id')[:100])
         for job in batch:
             step = preparation.campaign.config['steps'][job.step]
-            job.html = render_html(step.get('html', ''), step.get('css', ''), job.enrollment.name.split(' ')[0] or 'there', step)
+            job.html = render_html(step.get('html', ''), step.get('css', ''), first_name(job.enrollment.name), step)
             job.status = 'prepared'
         with transaction.atomic():
             current = CampaignPreparation.objects.select_for_update().get(campaign_id=campaign_id)

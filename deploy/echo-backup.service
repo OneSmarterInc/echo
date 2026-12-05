@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up Echo to encrypted off-host storage
+OnFailure=echo-backup-alert.service
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/echo/operations.env
+ExecStart=/bin/bash /opt/echo/deploy/backup.sh

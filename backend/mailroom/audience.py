@@ -1,9 +1,7 @@
 """Audience eligibility shared by review and launch, without history disclosure."""
-from datetime import timedelta
-from django.db.models import BooleanField, Case, Exists, IntegerField, OuterRef, Value, When
-from django.utils import timezone
+from django.db.models import Case, Exists, IntegerField, OuterRef, Value, When
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from .models import Contact, Group, Outbound, Suppression
+from .models import Contact, Group, Suppression
 
 
 def audience_rows(config, user, now=None):
@@ -17,10 +15,8 @@ def audience_rows(config, user, now=None):
         raise PermissionDenied('Recipient group access denied.')
     priority = Case(*[When(group_id=value, then=Value(index)) for index, value in enumerate(identifiers)],
                     default=Value(0), output_field=IntegerField())
-    recent = Outbound.objects.filter(sent_at__gte=(now or timezone.now()) - timedelta(days=30)).values('enrollment__email')
     return Contact.objects.filter(group__in=groups).annotate(
         blocked=Exists(Suppression.objects.filter(email=OuterRef('email'))),
-        recent=Case(When(email__in=recent, then=Value(True)), default=Value(False), output_field=BooleanField()),
     ).order_by(priority, 'email', 'id')
 
 
@@ -30,7 +26,7 @@ def eligible_contacts(config, user, now=None):
         if contact.email in seen:
             continue
         seen.add(contact.email)
-        if not contact.blocked and not (config.get('excludeRecent', True) and contact.recent):
+        if not contact.blocked:
             yield contact
 
 
@@ -44,8 +40,6 @@ def audience_summary(config, user, now=None):
         seen.add(contact.email)
         if contact.blocked:
             result['suppressed'] += 1
-        elif config.get('excludeRecent', True) and contact.recent:
-            result['recent'] += 1
         else:
             result['count'] += 1
             if len(result['contacts']) < 5:

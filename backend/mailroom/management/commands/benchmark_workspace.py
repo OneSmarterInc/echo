@@ -1,4 +1,5 @@
 """Synthetic measurements in a disposable Django test database, never live records."""
+from datetime import timedelta
 import json
 import math
 import time
@@ -54,9 +55,13 @@ class Command(BaseCommand):
                 started = time.perf_counter()
                 launch(campaign, user)
                 launch_ms = (time.perf_counter()-started)*1000
-                Outbound.objects.all().update(status='accepted', sent_at=timezone.now())
+                Outbound.objects.all().update(status='accepted', sent_at=timezone.now()-timedelta(days=30))
+                recent_ids = list(Outbound.objects.values_list('pk', flat=True)[:max(1, size//100)])
+                Outbound.objects.filter(pk__in=recent_ids).update(sent_at=timezone.now())
+                with connection.cursor() as cursor:
+                    cursor.execute('ANALYZE mailroom_outbound')
                 measurements = {}
-                for label, headers in [('legacy', {}), ('compact', {'HTTP_X_ECHO_COMPACT':'1'})]:
+                for label, headers in [('default_state', {}), ('compact_header', {'HTTP_X_ECHO_COMPACT':'1'})]:
                     durations = []
                     for index in range(samples):
                         started = time.perf_counter()
@@ -77,8 +82,12 @@ class Command(BaseCommand):
                 measurements['import_ms'] = round((time.perf_counter()-started)*1000, 2)
                 measurements['launch_ms'] = round(launch_ms, 2)
                 from mailroom.audience import audience_rows
-                plan = audience_rows({**config, 'excludeRecent':True}, user).explain()
-                self.stdout.write(json.dumps({'contacts':size, 'historical_messages':size, 'samples':samples, **measurements, 'eligibility_plan':plan}))
+                plan = audience_rows(config, user).explain(analyze=True, buffers=True)
+                recent_plan = Outbound.objects.filter(sent_at__gte=timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)).explain(analyze=True, buffers=True)
+                with connection.cursor() as cursor:
+                    cursor.execute("EXPLAIN (ANALYZE, BUFFERS) SELECT count(*) FILTER (WHERE status = 'accepted') FROM mailroom_outbound")
+                    metrics_plan = '\n'.join(row[0] for row in cursor.fetchall())
+                self.stdout.write(json.dumps({'contacts':size, 'historical_messages':size, 'samples':samples, **measurements, 'eligibility_plan':plan, 'recent_plan':recent_plan, 'metrics_plan':metrics_plan}))
                 self.stdout.flush()
         finally:
             runner.teardown_databases(old)

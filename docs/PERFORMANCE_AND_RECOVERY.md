@@ -1,3 +1,7 @@
+Current behavior: all state/write responses are compact, including clients without the header. See `HARDENING_RESULTS_2026-12-05.md` for current measurements and `OPERATIONS_SETUP.md` for operational deployment requirements. Older measurements below are historical baselines.
+
+Current behavior: all state/write responses are compact, including clients without the header. See `HARDENING_RESULTS_2026-12-05.md` for current measurements and `OPERATIONS_SETUP.md` for operational deployment requirements. The older measurements below are historical baselines.
+
 # Performance, retention, and recovery
 
 ## Implemented boundaries

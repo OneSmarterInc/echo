@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
@@ -6,7 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import tests as fixtures
 from .campaign_editing import revise_campaign
-from .models import Campaign, Enrollment, Outbound, Sender
+from .models import SendReservation, Campaign, Enrollment, Outbound, Sender
 from .services import launch
 from .tasks import dispatch, send_one
 
@@ -16,6 +17,8 @@ class CampaignEditingTests(TestCase):
 
     def deliver(self):
         Sender.objects.filter(pk=self.sender.pk).update(next_send_at=None)
+        # Fast-forward mailbox capacity along with this accelerated send fixture.
+        SendReservation.objects.filter(sender=self.sender).update(reserved_at=timezone.now()-timedelta(days=2))
         Outbound.objects.filter(status='queued').update(due_at=timezone.now())
         client = MagicMock()
         client.send_message.return_value = {}
@@ -40,7 +43,7 @@ class CampaignEditingTests(TestCase):
         self.assertEqual(list(Outbound.objects.order_by('step', 'occurrence').values_list('step', 'occurrence', 'status')),
                          [(0, 1, 'accepted'), (0, 2, 'accepted'), (1, 1, 'accepted')])
         self.assertEqual(self.deliver().send_message.call_count, 0)
-        with patch('mailroom.tasks.send_one.delay'):
+        with patch('mailroom.tasks.send_one.apply_async'):
             dispatch()
         self.campaign.refresh_from_db()
         self.assertEqual(self.campaign.status, 'Completed')

@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.core.cache import cache
 from rest_framework.test import APIClient
-from .models import Sender, Group, Contact, Campaign, Enrollment, Outbound, Incoming, Suppression
+from .models import SendReservation, Sender, Group, Contact, Campaign, Enrollment, Outbound, Incoming, Suppression
 from .services import launch, allowed_time
 from .tasks import send_one, consume_message
 from .transport import encrypt, decrypt, render_html, validate_host
@@ -99,6 +99,7 @@ class MailroomTests(TestCase):
         self.sender.limit = 1
         self.sender.save()
         Outbound.objects.create(enrollment=job.enrollment, step=-1, message_id='<previous@example.com>', due_at=timezone.now(), attempted_at=timezone.now(), status='accepted', subject='Previous', body='Previous')
+        SendReservation.objects.create(sender=self.sender, reserved_at=timezone.now())
         send_one(self.sender.id)
         connect.assert_not_called()
 
@@ -247,6 +248,7 @@ To: recipient@example.com
         connect.assert_not_called()
 
     def test_forged_counts_are_not_saved(self):
+        self.enroll()  # A running campaign must have a real launch.
         data = self.client.get('/api/state/').json()['campaigns'][0]
         data['accepted'] = 1000000
         result = self.client.post('/api/mutate/', {'patch': {'campaigns': [data]}}, format='json')
@@ -287,6 +289,7 @@ To: recipient@example.com
                 self.sender.users.add(self.admin)
                 self.sender.next_send_at = None
                 self.sender.save()
+                SendReservation.objects.all().delete()
                 Outbound.objects.all().delete()
                 Enrollment.objects.all().delete()
                 job = self.enroll()
@@ -311,6 +314,7 @@ To: recipient@example.com
         cases = product(['Paused', 'Archived', 'outside-window'], [100, 101], [False, True])
         for blocked, count, is_reply in cases:
             with self.subTest(blocked=blocked, count=count, is_reply=is_reply):
+                SendReservation.objects.all().delete()
                 Outbound.objects.all().delete()
                 Enrollment.objects.all().delete()
                 self.sender.next_send_at = None

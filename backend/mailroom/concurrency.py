@@ -18,7 +18,7 @@ class EditConflict(APIException):
 EXCLUDED = {
     'groups': {'contacts', 'contactCount'},
     'senders': {'sent', 'lastSync', 'error'},
-    'campaigns': {'hourly', 'audience', 'accepted', 'confirmed', 'bounced',
+    'campaigns': {'estimatedDelivered', 'hourly', 'audience', 'accepted', 'confirmed', 'bounced',
                   'imageLoads', 'readReceipts', 'deliveryReported', 'bounceReported', 'replies', 'created', 'failed', 'audienceCount', 'preparationStatus'},
     'conversations': {'messages', 'messageCount', 'category', 'subject', 'contact', 'senderId', 'campaignId'},
 }

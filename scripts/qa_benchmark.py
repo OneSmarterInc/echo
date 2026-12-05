@@ -17,7 +17,7 @@ group = Group.objects.create(owner=user, name='Synthetic benchmark')
 for size in (1000, 10000, 50000):
     group.contacts.all().delete()
     Contact.objects.bulk_create((Contact(group=group, email=f'person{i}@example.com', name='QA') for i in range(size)), batch_size=1000)
-    for label, projection in [('legacy_snapshot', lambda: snapshot(user)), ('compact_state', lambda: compact_state(SimpleNamespace(user=user, headers={})) )]:
+    for label, projection in [('default_state', lambda: snapshot(user)), ('compact_state', lambda: compact_state(SimpleNamespace(user=user, headers={})) )]:
         durations = []
         for repeat in range(3):
             with CaptureQueriesContext(connection) as queries:

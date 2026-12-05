@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Echo and email operational failures
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=echo-monitor.service
+
+[Install]
+WantedBy=timers.target

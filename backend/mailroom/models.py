@@ -3,6 +3,40 @@ from django.conf import settings
 from django.db import models
 
 
+class SenderStatus(models.TextChoices):
+    READY = 'Ready'
+    PAUSED = 'Paused'
+    NOT_CONNECTED = 'Not connected'
+
+
+class CampaignStatus(models.TextChoices):
+    DRAFT = 'Draft'
+    RUNNING = 'Running'
+    SCHEDULED = 'Scheduled'
+    PAUSED = 'Paused'
+    ARCHIVED = 'Archived'
+    COMPLETED = 'Completed'
+
+
+class OutboundStatus(models.TextChoices):
+    QUEUED = 'queued'
+    PREPARING = 'preparing'
+    PREPARED = 'prepared'
+    SENDING = 'sending'
+    ACCEPTED = 'accepted'
+    FAILED = 'failed'
+    CANCELLED = 'cancelled'
+    UNCERTAIN = 'uncertain'
+
+
+class DeliveryStatus(models.TextChoices):
+    UNCONFIRMED = 'unconfirmed'
+    REPORTED = 'reported'
+    BOUNCE_REPORTED = 'bounce_reported'
+    CONFIRMED = 'confirmed'
+    BOUNCED = 'bounced'
+
+
 class Sender(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
@@ -12,8 +46,11 @@ class Sender(models.Model):
     port = models.PositiveIntegerField(default=465)
     imap = models.CharField(max_length=253)
     credential = models.TextField()
-    limit = models.PositiveIntegerField(default=45)
-    status = models.CharField(max_length=20, default='Not connected')
+    limit = models.PositiveIntegerField(default=50)
+    hourly_limit = models.PositiveIntegerField(default=6)
+    min_interval = models.PositiveIntegerField(default=600)
+    consecutive_send_failures = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=20, default='Not connected', choices=SenderStatus.choices)
     signature_html = models.TextField(blank=True)
     signature_css = models.TextField(blank=True)
     users = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='senders')
@@ -22,6 +59,10 @@ class Sender(models.Model):
     sync_uid = models.PositiveBigIntegerField(default=0)
     uid_validity = models.CharField(max_length=40, blank=True)
     error = models.CharField(max_length=200, blank=True)
+
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(status__in=SenderStatus.values), name='sender_valid_status')]
 
 
 class Group(models.Model):
@@ -54,10 +95,14 @@ class Campaign(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     name = models.CharField(max_length=150)
-    status = models.CharField(max_length=20, default='Draft', db_index=True)
+    status = models.CharField(max_length=20, default='Draft', db_index=True, choices=CampaignStatus.choices)
     config = models.JSONField(default=dict)
     senders = models.ManyToManyField(Sender)
     created = models.DateTimeField(auto_now_add=True)
+
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(status__in=CampaignStatus.values), name='campaign_valid_status')]
 
 
 class Enrollment(models.Model):
@@ -81,11 +126,11 @@ class Outbound(models.Model):
     occurrence = models.PositiveSmallIntegerField(default=1)
     message_id = models.CharField(max_length=255, unique=True)
     due_at = models.DateTimeField(db_index=True)
-    status = models.CharField(max_length=20, default='queued', db_index=True)
+    status = models.CharField(max_length=20, default='queued', db_index=True, choices=OutboundStatus.choices)
     subject = models.CharField(max_length=998)
     body = models.TextField()
     html = models.TextField(blank=True)
-    sent_at = models.DateTimeField(null=True)
+    sent_at = models.DateTimeField(null=True, db_index=True)
     image_tracking = models.BooleanField(default=False)
     first_image_load_at = models.DateTimeField(null=True, blank=True)
     read_receipt_requested = models.BooleanField(default=False)
@@ -93,12 +138,14 @@ class Outbound(models.Model):
     attempted_at = models.DateTimeField(null=True)
     attempts = models.PositiveIntegerField(default=0)
     error = models.CharField(max_length=200, blank=True)
-    delivery = models.CharField(max_length=20, default='unconfirmed')
+    delivery = models.CharField(max_length=20, default='unconfirmed', choices=DeliveryStatus.choices)
     is_reply = models.BooleanField(default=False)
     in_reply_to = models.CharField(max_length=255, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['enrollment', 'step', 'occurrence'], name='unique_enrollment_step_occurrence')]
+        constraints = [models.UniqueConstraint(fields=['enrollment', 'step', 'occurrence'], name='unique_enrollment_step_occurrence'),
+                       models.CheckConstraint(condition=models.Q(status__in=OutboundStatus.values), name='outbound_valid_status'),
+                       models.CheckConstraint(condition=models.Q(delivery__in=DeliveryStatus.values), name='outbound_valid_delivery')]
 
 
 class Incoming(models.Model):
@@ -163,3 +210,17 @@ class CampaignPreparation(models.Model):
     expires_at = models.DateTimeField(null=True)
     status = models.CharField(max_length=20, default='pending')
     error = models.CharField(max_length=200, blank=True)
+
+
+class SendReservation(models.Model):
+    """Durable attempt budget shared by campaigns and manual replies."""
+    sender = models.ForeignKey(Sender, on_delete=models.CASCADE)
+    reserved_at = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=['sender', 'reserved_at'])]
+
+
+class AlertPreference(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='alert_preference')
+    receive_alerts = models.BooleanField(default=False)

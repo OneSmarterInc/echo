@@ -11,7 +11,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Campaign, Contact, Enrollment, Incoming, Outbound, Sender, Suppression
+from .models import SendReservation, Campaign, Contact, Enrollment, Incoming, Outbound, Sender, Suppression
 from .tasks import consume_message, dispatch, send_one
 from .transport import decrypt
 
@@ -103,6 +103,8 @@ class ReleaseJourneys(TestCase):
             self.assertEqual(self.client.post(url, {'id': reply_id, 'body': 'Here are the details'}, format='json').status_code, 200)
         self.assertEqual(Outbound.objects.filter(is_reply=True).count(), 1)
         Sender.objects.filter(pk=self.sender.pk).update(next_send_at=None)
+        # Fast-forward mailbox capacity along with this accelerated send fixture.
+        SendReservation.objects.filter(sender=self.sender).update(reserved_at=timezone.now()-timedelta(days=2))
         with patch('mailroom.tasks.smtp', return_value=self.smtp):
             send_one(self.sender.pk)
         self.assertEqual(Outbound.objects.get(pk=reply_id).status, 'accepted')
@@ -121,7 +123,7 @@ class ReleaseJourneys(TestCase):
     def test_interrupted_submission_is_held_and_never_automatically_retried(self):
         self.setup_campaign()
         Outbound.objects.update(status='sending', attempted_at=timezone.now()-timedelta(minutes=6))
-        with patch('mailroom.tasks.send_one.delay'), patch('mailroom.preparation.prepare_campaign.delay'):
+        with patch('mailroom.tasks.send_one.apply_async'), patch('mailroom.preparation.prepare_campaign.apply_async'):
             dispatch()
         self.assertEqual(Outbound.objects.get().status, 'uncertain')
         with patch('mailroom.tasks.smtp') as connect:
@@ -132,10 +134,12 @@ class ReleaseJourneys(TestCase):
         self.setup_campaign()
         for code, expected in [(450, 'queued'), (550, 'failed')]:
             with patch('mailroom.tasks.smtp', return_value=self.smtp):
-                self.smtp.send_message.side_effect = smtplib.SMTPRecipientsRefused({'person@example.com': (code, b'rejected')})
+                self.smtp.send_message.side_effect = smtplib.SMTPRecipientsRefused({'person@example.com': (code, b'4.2.0 temporary' if code == 450 else b'5.1.1 unknown user')})
                 send_one(self.sender.pk)
             job = Outbound.objects.get()
             self.assertEqual(job.status, expected)
             Outbound.objects.filter(pk=job.pk).update(due_at=timezone.now())
             Sender.objects.filter(pk=self.sender.pk).update(next_send_at=None)
+            # Fast-forward mailbox capacity along with this accelerated send fixture.
+            SendReservation.objects.filter(sender=self.sender).update(reserved_at=timezone.now()-timedelta(days=2))
         self.assertTrue(Suppression.objects.filter(email='person@example.com').exists())

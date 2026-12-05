@@ -17,6 +17,7 @@ class DeliveryReportingTests(TestCase):
         for compact in ['0', '1']:
             state = self.client.get('/api/state/', HTTP_X_ECHO_COMPACT=compact).json()
             campaign = state['campaigns'][0]
+            self.assertEqual(campaign['estimatedDelivered'], 1)
             self.assertEqual(campaign['deliveryReported'], 1)
             self.assertEqual(campaign['confirmed'], 0)
             self.assertEqual(campaign['bounceReported'], 0)
@@ -25,6 +26,7 @@ class DeliveryReportingTests(TestCase):
         job.delivery = 'bounce_reported'
         job.save()
         state = self.client.get('/api/state/', HTTP_X_ECHO_COMPACT='1').json()
+        self.assertEqual(state['metrics']['estimatedDelivered'], 0)
         self.assertEqual(state['metrics']['bounceReported'], 1)
         self.assertEqual(state['metrics']['deliveryReported'], 0)
         self.assertEqual(state['metrics']['bounced'], 0)
@@ -36,7 +38,7 @@ class DeliveryReportingTests(TestCase):
         job.save()
         url = f'/api/read/campaigns/{self.campaign.pk}/contacts/'
         item = self.client.get(url).json()['items'][0]
-        self.assertEqual(item['deliveries'][0]['status'], 'Sent; delivery unconfirmed')
+        self.assertEqual(item['deliveries'][0]['status'], 'Delivered — estimated')
         self.assertFalse(item['replied'])
         Incoming.objects.create(enrollment=job.enrollment, message_id='<reply@example.com>', body='Received')
         job.delivery = 'reported'

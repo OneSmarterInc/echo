@@ -9,17 +9,21 @@ from email.utils import formataddr
 
 import bleach
 from bleach.css_sanitizer import CSSSanitizer
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from django.conf import settings
 from premailer import transform
 
 
+def credential_cipher():
+    return MultiFernet([Fernet(key.strip().encode()) for key in settings.CREDENTIAL_KEY.split(',')])
+
+
 def encrypt(value: str) -> str:
-    return Fernet(settings.CREDENTIAL_KEY.encode()).encrypt(value.encode()).decode()
+    return credential_cipher().encrypt(value.encode()).decode()
 
 
 def decrypt(value: str) -> str:
-    return Fernet(settings.CREDENTIAL_KEY.encode()).decrypt(value.encode()).decode()
+    return credential_cipher().decrypt(value.encode()).decode()
 
 
 def validate_host(host: str) -> None:
@@ -90,17 +94,27 @@ def build_message(outbound):
     if outbound.in_reply_to:
         msg['In-Reply-To'] = outbound.in_reply_to
         msg['References'] = outbound.in_reply_to
+    opt_out = None
+    if not outbound.is_reply:
+        from .opt_out import unsubscribe_url
+        opt_out = unsubscribe_url(enrollment)
+        msg['List-Unsubscribe'] = f'<{opt_out}>'
+        msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
     plain = outbound.body
     if sender.signature_html:
         plain += '\n\n' + bleach.clean(sender.signature_html, tags=[], strip=True)
+    if opt_out:
+        plain += '\n\nUnsubscribe. ' + opt_out
     msg.set_content(plain)
     track_image = outbound.image_tracking and not outbound.is_reply
-    if outbound.html or sender.signature_html or track_image:
+    if outbound.html or sender.signature_html or track_image or opt_out:
         content = outbound.html or '<p>' + html.escape(outbound.body).replace('\n', '<br>') + '</p>'
         if sender.signature_html:
             content += render_html(sender.signature_html, sender.signature_css, '')
         if track_image:
             from .tracking import pixel_url
             content += f'<img src="{html.escape(pixel_url(outbound.pk), quote=True)}" width="1" height="1" alt="" style="width:1px;height:1px;border:0;" />'
+        if opt_out:
+            content += f'<p style="font-size:11px;line-height:1.5;margin-top:20px;"><a href="{html.escape(opt_out, quote=True)}" style="color:#777;text-decoration:underline;">Unsubscribe.</a></p>'
         msg.add_alternative(content, subtype='html')
     return msg

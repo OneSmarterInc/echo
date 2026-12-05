@@ -11,9 +11,15 @@ CREDENTIAL_KEY = os.environ.get('ECHO_CREDENTIAL_KEY', '')
 if not SECRET_KEY or not CREDENTIAL_KEY:
     raise ImproperlyConfigured('Set DJANGO_SECRET_KEY and ECHO_CREDENTIAL_KEY.')
 try:
-    Fernet(CREDENTIAL_KEY.encode())
+    for key in CREDENTIAL_KEY.split(','):
+        Fernet(key.strip().encode())
 except ValueError:
-    raise ImproperlyConfigured('ECHO_CREDENTIAL_KEY must be a valid Fernet key.')
+    raise ImproperlyConfigured('ECHO_CREDENTIAL_KEY must contain valid comma-separated Fernet keys, newest first.')
+import ipaddress
+try:
+    TRUSTED_PROXIES = [ipaddress.ip_network(value.strip(), strict=False) for value in os.getenv('ECHO_TRUSTED_PROXIES', '').split(',') if value.strip()]
+except ValueError:
+    raise ImproperlyConfigured('ECHO_TRUSTED_PROXIES must be a comma-separated list of proxy CIDRs.') from None
 ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:8000').rstrip('/')
 TRACKING_PUBLIC_URL = os.getenv('ECHO_TRACKING_PUBLIC_URL', PUBLIC_URL).rstrip('/')
@@ -60,8 +66,8 @@ CELERY_IMPORTS = ("mailroom.preparation",)
 CELERY_TASK_TIME_LIMIT = 120
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULE = {'expired-sessions': {'task': 'mailroom.tasks.cleanup_expired_sessions', 'schedule': 86400.0},
-                        'dispatch': {'task': 'mailroom.tasks.dispatch', 'schedule': 10.0},
-                        'sync': {'task': 'mailroom.tasks.sync_all', 'schedule': 60.0}}
+                        'dispatch': {'task': 'mailroom.tasks.dispatch', 'schedule': 10.0, 'options': {'expires': 9}},
+                        'sync': {'task': 'mailroom.tasks.sync_all', 'schedule': 60.0, 'options': {'expires': 55}}}
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SECURE = not (DEBUG or TESTING)
@@ -85,3 +91,14 @@ LOGGING = {'version': 1, 'disable_existing_loggers': False,
            'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'redacted'}},
            'loggers': {'django': {'handlers': ['console'], 'level': 'INFO', 'propagate': False}},
            'root': {'handlers': ['console'], 'level': 'INFO'}}
+
+# Dedicated operational email; never borrow a campaign mailbox implicitly.
+EMAIL_HOST = os.getenv('ECHO_ALERT_SMTP_HOST', '')
+EMAIL_PORT = int(os.getenv('ECHO_ALERT_SMTP_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('ECHO_ALERT_SMTP_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('ECHO_ALERT_SMTP_PASSWORD', '')
+EMAIL_USE_SSL = os.getenv('ECHO_ALERT_SMTP_SSL', '0') == '1'
+EMAIL_USE_TLS = not EMAIL_USE_SSL
+EMAIL_TIMEOUT = 20
+DEFAULT_FROM_EMAIL = os.getenv('ECHO_ALERT_FROM', '')
+ALERT_RECIPIENTS = [email.strip() for email in os.getenv('ECHO_ALERT_RECIPIENTS', '').split(',') if email.strip()]

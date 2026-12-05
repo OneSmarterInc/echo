@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Echo and email operational failures
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/echo/operations.env
+ExecStart=/bin/bash /opt/echo/deploy/monitor.sh

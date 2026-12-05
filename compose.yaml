@@ -22,27 +22,56 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+  migrate:
+    build: ./backend
+    env_file: .env
+    command: [python, manage.py, migrate, --noinput]
+    restart: "no"
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
   api:
+    healthcheck:
+      test: [CMD, python, healthcheck.py, api]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     build: ./backend
     restart: unless-stopped
     env_file: .env
     depends_on:
+      migrate: {condition: service_completed_successfully}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
   worker:
+    healthcheck:
+      test: [CMD-SHELL, "celery -A config inspect ping -d celery@$$HOSTNAME --timeout 5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     build: ./backend
     command: [celery, -A, config, worker, --loglevel=INFO, --concurrency=2]
     restart: unless-stopped
     env_file: .env
     depends_on:
+      migrate: {condition: service_completed_successfully}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
   beat:
+    healthcheck:
+      test: [CMD, python, healthcheck.py, beat]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
     build: ./backend
     command: [celery, -A, config, beat, --loglevel=INFO, --schedule=/tmp/celerybeat-schedule]
     restart: unless-stopped
     env_file: .env
     depends_on:
+      migrate: {condition: service_completed_successfully}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
   proxy:
@@ -55,9 +84,16 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [api]
+    depends_on:
+      api: {condition: service_healthy}
 volumes:
   postgres_data:
   redis_data:
   caddy_data:
   caddy_config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${ECHO_NETWORK_SUBNET:-172.29.52.0/24}

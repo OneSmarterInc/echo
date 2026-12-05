@@ -24,9 +24,17 @@ ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:8000').rstrip('/')
 TRACKING_PUBLIC_URL = os.getenv('ECHO_TRACKING_PUBLIC_URL', PUBLIC_URL).rstrip('/')
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.getenv('CSRF_TRUSTED_ORIGINS', PUBLIC_URL).split(',') if origin.strip()]
+# Exact frontend origin only; CORS never bypasses CSRF or authentication.
+from corsheaders.defaults import default_headers
+CORS_ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
+CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = (*default_headers, 'x-echo-compact', 'x-echo-pages')
+CORS_ALLOW_METHODS = ('GET', 'POST', 'OPTIONS')
+CORS_URLS_REGEX = r'^/api/'
 INSTALLED_APPS = ['django.contrib.auth', 'django.contrib.contenttypes',
-                  'django.contrib.sessions', 'rest_framework', 'mailroom']
-MIDDLEWARE = ['django.middleware.security.SecurityMiddleware',
+                  'django.contrib.sessions', 'rest_framework', 'corsheaders', 'mailroom']
+MIDDLEWARE = ['corsheaders.middleware.CorsMiddleware',
+              'django.middleware.security.SecurityMiddleware',
               'django.contrib.sessions.middleware.SessionMiddleware',
               'django.middleware.common.CommonMiddleware',
               'django.middleware.csrf.CsrfViewMiddleware',

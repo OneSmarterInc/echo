@@ -105,7 +105,7 @@ On this Windows/Ubuntu-24.04 WSL setup:
 ./deploy/local.ps1 stop
 ```
 
-For later Vercel/AWS integration, keep browser API calls same-origin with a Vercel `/api/` external rewrite to the AWS API. Set `CSRF_TRUSTED_ORIGINS` to the frontend HTTPS origin and `ALLOWED_HOSTS` to the API proxy hostnames. `PUBLIC_URL` must be the publicly reachable origin used for unsubscribe links. Exact domains and live cookie/CSRF verification are intentionally deferred.
+Production uses **https://echo.onesmarter.com** on Vercel and **https://backend.echo.onesmarter.com** on AWS. The browser calls AWS directly; do not add a Vercel API rewrite. See [production domain setup](docs/PRODUCTION_DOMAINS.md) for the exact environment, DNS, cookies, and deployment checks.
 
 
 ## Operational hardening

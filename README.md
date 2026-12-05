@@ -120,3 +120,7 @@ See `docs/P1_RELEASE_CHECKLIST.md` for trusted proxy rollout, CI acceptance, and
 ## P2 operations and privacy
 
 See [the operations runbook](docs/RUNBOOK.md), [privacy decisions](docs/PRIVACY_DECISIONS.md), and [P2 verification](docs/P2_VERIFICATION.md). Coverage reports are uploaded by CI without a minimum threshold.
+
+## Super Admin and mandatory authenticator rollout
+
+See [native AWS rollout and promotion commands](docs/SUPERADMIN_TOTP_ROLLOUT.md). Existing accounts enroll TOTP on their next sign-in; promote Ammar in place, without recreating the account.

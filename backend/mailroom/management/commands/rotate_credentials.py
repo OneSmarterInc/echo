@@ -1,7 +1,7 @@
 from cryptography.fernet import InvalidToken
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from mailroom.models import Sender, Audit
+from mailroom.models import Sender, Audit, Authenticator
 from mailroom.transport import credential_cipher
 
 
@@ -23,6 +23,11 @@ class Command(BaseCommand):
                         sender.credential = rotated
                         sender.save(update_fields=['credential'])
                     count += 1
+                for factor in Authenticator.objects.select_for_update().exclude(secret='').iterator():
+                    rotated = cipher.rotate(factor.secret.encode()).decode()
+                    if not options['dry_run']:
+                        factor.secret = rotated
+                        factor.save(update_fields=['secret'])
                 if not options['dry_run']:
                     Audit.objects.create(action='Rotated mailbox credential encryption', details={'count': count})
         except (InvalidToken, ValueError):

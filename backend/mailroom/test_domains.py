@@ -25,6 +25,10 @@ class DomainTests(TestCase):
         self.assertEqual(client.post("/api/login/", payload, format="json", **origin).status_code, 403)
         response = client.post("/api/login/", payload, format="json", HTTP_X_CSRFTOKEN=token, **origin)
         self.assertEqual(response.status_code, 200, response.content)
+        import pyotp
+        self.assertEqual(client.get("/api/state/", **origin).status_code, 403)
+        response = client.post("/api/login/totp/", {"code": pyotp.TOTP(response.json()["secret"]).now()}, format="json", HTTP_X_CSRFTOKEN=response.json()["csrfToken"], **origin)
+        self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.cookies["sessionid"]["domain"], "")
         self.assertTrue(response.cookies["sessionid"]["httponly"])
         self.assertEqual(response.cookies["sessionid"]["samesite"], "Lax")

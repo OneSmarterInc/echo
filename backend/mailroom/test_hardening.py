@@ -70,6 +70,8 @@ class HardeningTests(TestCase):
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', EMAIL_HOST='smtp.example.invalid', DEFAULT_FROM_EMAIL='alerts@example.com', ALERT_RECIPIENTS=['ammar@onesmarter.com'])
     def test_alert_preferences_roundtrip_and_routing(self):
+        self.admin.is_superuser = True
+        self.admin.save()
         response = self.client.post('/api/mutate/', {'patch': {'accounts': [{'id': str(self.admin.pk), 'email': self.admin.email, 'receiveAlerts': True}]}}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertTrue(next(row for row in response.json()['accounts'] if row['id'] == str(self.admin.pk))['receiveAlerts'])

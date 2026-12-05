@@ -254,7 +254,7 @@ class AccountSerializer(serializers.Serializer):
     id = Text(max_length=255, required=False)
     name = Text(max_length=150, allow_blank=True, required=False)
     email = Email()
-    role = serializers.ChoiceField(choices=['Admin', 'User'], required=False)
+    role = serializers.ChoiceField(choices=['Super Admin', 'Admin', 'User'], required=False)
     active = Boolean(required=False)
     senderIds = ids(required=False)
     password = Text(max_length=4096, trim_whitespace=False, allow_blank=True, required=False)
@@ -361,6 +361,7 @@ class PatchSerializer(serializers.Serializer):
 
 
 class MutationSerializer(serializers.Serializer):
+    requestId = Identifier(required=False)
     patch = PatchSerializer(default=dict)
     ifMatch = serializers.DictField(child=Text(max_length=64, allow_null=True), required=False)
 

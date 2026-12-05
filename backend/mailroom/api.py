@@ -3,7 +3,7 @@ from django.conf import settings
 import uuid
 import hashlib
 import time
-from django.contrib.auth import authenticate, login, logout, get_user_model
+from django.contrib.auth import authenticate, logout, get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
@@ -93,11 +93,11 @@ def snapshot(user, selection=None):
                        'senderIds': [str(sender.pk) for sender in c.senders.all()]}
                       for c in selected(owned(Campaign.objects.all(), user), 'campaigns').prefetch_related('senders')],
         'accounts': [{'id': str(a.pk), 'name': a.first_name or a.username, 'email': a.email,
-                      'role': 'Admin' if a.is_staff else 'User', 'active': a.is_active, 'receiveAlerts': alert_preferences.get(a.pk, False),
+                      'role': 'Super Admin' if a.is_superuser else 'Admin' if a.is_staff else 'User', 'active': a.is_active, 'receiveAlerts': alert_preferences.get(a.pk, False),
                       'senderIds': [str(sender.pk) for sender in a.senders.all()]} for a in accounts],
         'suppression': [{'email': row.email, 'reason': row.reason if user.is_staff else 'Do not send'} for row in suppressed],
         'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first(),
-        'activity': [f'{row.created.isoformat()} · {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
+        'activity': [f'{row.created.isoformat()} Ã‚Â· {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
         'queue': [], 'conversations': [], 'hourly': [],
     }
     secrets = {f'senders:{row.pk}': row.credential for row in senders}
@@ -182,8 +182,8 @@ class Login(APIView):
             cache.delete(request.login_account_bucket)
         except (RedisError, OSError):
             raise LoginUnavailable() from None
-        login(request, user)
-        return Response({'csrfToken': get_token(request)})
+        from .mfa import begin
+        return begin(request, user)
 
 
 @api_view(['POST'])
@@ -321,6 +321,16 @@ def mutate(request):
             locks = Q(id=request.user.id) | (Q(is_staff=True) if patch.get('accounts') else Q(pk__in=[]))
             locks |= Q(id__in=[int(row['id']) for row in patch.get('accounts', []) if str(row.get('id', '')).isdigit()])
             list(User.objects.select_for_update().filter(locks).order_by('id'))
+            from .models import MutationReceipt
+            from .concurrency import token
+            request_id = serializer.validated_data.get('requestId')
+            digest = token(serializer.validated_data)
+            if request_id:
+                receipt = MutationReceipt.objects.filter(owner=request.user, request_id=request_id).first()
+                if receipt:
+                    if receipt.digest != digest:
+                        raise ValidationError('This save identifier was already used for different changes.')
+                    return Response(response_snapshot(request))
             # Lock only touched records, in stable order, before checking their
             # revisions. Cross-owner admin edits must not race an owner's save.
             for field, model in [('senders', Sender), ('groups', Group), ('templates', Template), ('campaigns', Campaign), ('conversations', Enrollment)]:
@@ -371,13 +381,22 @@ def mutate(request):
             for data in patch.get('accounts', []):
                 require_admin(request.user)
                 account = User.objects.filter(pk=data.get('id')).first() if str(data.get('id', '')).isdigit() else None
+                if not request.user.is_superuser and (
+                    (account and (account.is_staff or account.is_superuser))
+                    or data.get('role') in ['Admin', 'Super Admin']
+                ):
+                    raise PermissionDenied('Only a Super Admin can manage Admin or Super Admin accounts.')
+                if account and account.is_superuser and account.is_active and (
+                    data.get('role', 'Super Admin') != 'Super Admin' or not data.get('active', True)
+                ) and User.objects.filter(is_superuser=True, is_active=True).count() <= 1:
+                    raise ValidationError('Keep at least one active Super Admin.')
                 before = {'admin': account.is_staff, 'active': account.is_active} if account else None
                 email = check_email(data['email'])
                 if User.objects.exclude(pk=account.pk if account else None).filter(username=email).exists():
                     raise ValidationError('This login email already exists.')
                 if not account and 'role' not in data:
                     raise ValidationError({'role': 'Choose a role for a new account.'})
-                admin = data['role'] == 'Admin' if 'role' in data else account.is_staff
+                admin = data['role'] in ['Admin', 'Super Admin'] if 'role' in data else account.is_staff
                 active = data.get('active', account.is_active if account else True)
                 if account and account.is_staff and account.is_active and (not admin or not active) and User.objects.filter(is_staff=True, is_active=True).count() <= 1:
                     raise ValidationError('Keep at least one active administrator.')
@@ -389,8 +408,13 @@ def mutate(request):
                 account.username = account.email = email
                 account.first_name = str(data.get('name', account.first_name))[:150]
                 account.is_staff, account.is_active = admin, active
+                if 'role' in data:
+                    account.is_superuser = data['role'] == 'Super Admin'
                 if data.get('password'):
-                    validate_password(data['password'], account)
+                    try:
+                        validate_password(data['password'], account)
+                    except DjangoValidationError as exc:
+                        raise ValidationError({'password': exc.messages})
                     account.set_password(data['password'])
                 account.save()
                 if 'receiveAlerts' in data:
@@ -417,6 +441,8 @@ def mutate(request):
                 Draft.objects.update_or_create(owner=request.user, defaults={'content': patch['draft']})
             if set(patch) - {'draft'}:
                 Audit.objects.create(actor=request.user, action='Updated '+', '.join(key for key in patch if key != 'draft'))
+            if request_id:
+                MutationReceipt.objects.create(owner=request.user, request_id=request_id, digest=digest)
             result = response_snapshot(request)
     except (ValueError, TypeError, KeyError, DjangoValidationError) as exc:
         raise ValidationError(str(exc) if isinstance(exc, DjangoValidationError) else 'Invalid field value.')
@@ -519,6 +545,7 @@ def response_snapshot(request):
 
 def revision_snapshot(user, patch):
     selection = {field: [row.get('id', row.get('email')) for row in rows] for field, rows in patch.items() if field != 'draft'}
+    selection['accounts'] = [value for value in selection.get('accounts', []) if str(value).isascii() and str(value).isdigit() and len(str(value)) < 19]
     # Conversation preconditions require only their owning campaigns, never all history.
     if selection.get('conversations'):
         selection['campaigns'] = list(Enrollment.objects.filter(pk__in=selection['conversations']).values_list('campaign_id', flat=True))

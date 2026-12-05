@@ -224,3 +224,22 @@ class SendReservation(models.Model):
 class AlertPreference(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='alert_preference')
     receive_alerts = models.BooleanField(default=False)
+
+
+class MutationReceipt(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    request_id = models.UUIDField()
+    digest = models.CharField(max_length=64)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['owner', 'request_id'], name='unique_mutation_request')]
+
+
+class Authenticator(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    secret = models.TextField(blank=True)
+    enabled = models.BooleanField(default=False)
+    last_counter = models.BigIntegerField(default=-1)
+    recovery_hashes = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=1)

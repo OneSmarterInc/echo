@@ -20,8 +20,14 @@ class MaintenanceTests(TestCase):
 
     def test_password_change_keeps_this_session_and_ends_another(self):
         current, other = APIClient(), APIClient()
+        from .models import Authenticator
+        Authenticator.objects.create(user=self.other, enabled=True, version=1)
         current.force_login(self.other)
         other.force_login(self.other)
+        for browser in (current, other):
+            session = browser.session
+            session['mfa_version'] = 1
+            session.save()
         payload = {'currentPassword': 'test-password-long', 'newPassword': 'new-secure-example-password-88331'}
         response = current.post('/api/account/password/', payload, format='json')
         self.assertEqual(response.status_code, 200, response.content)

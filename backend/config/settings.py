@@ -59,7 +59,7 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
-REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework.authentication.SessionAuthentication'],
+REST_FRAMEWORK = {'DEFAULT_AUTHENTICATION_CLASSES': ['mailroom.authentication.VerifiedSessionAuthentication'],
                   'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
                   'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.UserRateThrottle'],
                   'DEFAULT_THROTTLE_RATES': {'user': '120/min', 'login': '10/min'}}

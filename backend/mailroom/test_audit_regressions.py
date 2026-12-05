@@ -65,6 +65,8 @@ class AuditRegressions(TestCase):
         self.assertFalse(self.campaign.enrollments.exists())
 
     def test_partial_account_preserves_role_active_and_assignments(self):
+        self.admin.is_superuser = True
+        self.admin.save()
         self.other.is_staff = True
         self.other.is_active = False
         self.other.save()
@@ -139,6 +141,8 @@ class AuditRegressions(TestCase):
         self.assertTrue(self.other.senders.filter(pk=self.sender.pk).exists())
 
     def test_partial_account_cannot_remove_last_admin(self):
+        self.admin.is_superuser = True
+        self.admin.save()
         base = {'id': str(self.admin.pk), 'email': self.admin.email}
         for patch in [{'role': 'User'}, {'active': False}]:
             self.assertEqual(self.mutate('accounts', {**base, **patch}).status_code, 400)

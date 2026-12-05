@@ -151,6 +151,8 @@ class MailroomTests(TestCase):
         self.assertEqual(job.status, 'cancelled')
 
     def test_last_admin_protected(self):
+        self.admin.is_superuser = True
+        self.admin.save()
         account = self.client.get('/api/state/').json()['accounts'][0]
         account['role'] = 'User'
         response = self.client.post('/api/mutate/', {'patch': {'accounts': [account]}}, format='json')
@@ -426,6 +428,9 @@ To: recipient@example.com
         self.assertEqual(login_result.status_code, 200)
         self.assertTrue(login_result.cookies['sessionid']['secure'])
         self.assertTrue(login_result.cookies['sessionid']['httponly'])
+        import pyotp
+        login_result = client.post('/api/login/totp/', {'code': pyotp.TOTP(login_result.json()['secret']).now()}, format='json', HTTP_X_CSRFTOKEN=login_result.json()['csrfToken'], **headers)
+        self.assertEqual(login_result.status_code, 200, login_result.content)
         logout_result = client.post('/api/logout/', {}, format='json', HTTP_X_CSRFTOKEN=login_result.json()['csrfToken'], **headers)
         self.assertEqual(logout_result.status_code, 200)
         self.assertFalse(client.get('/api/session/', **headers).json()['authenticated'])

@@ -27,7 +27,7 @@ class OutgoingFooterTests(TestCase):
                 self.assertIn(url, body)
                 self.assertIn('>Unsubscribe.</a>', body)
                 self.assertIn('font-size:11px', body)
-                self.assertIn(job.body, message.get_body(preferencelist=('plain',)).get_content())
+                self.assertIn('Hello recipient' if html else job.body, message.get_body(preferencelist=('plain',)).get_content())
 
     def test_reply_has_no_automatic_footer_or_headers(self):
         launch(self.campaign, self.admin)
@@ -63,3 +63,13 @@ class OutgoingFooterTests(TestCase):
         for origin in ['http://echo.example.com', 'https://localhost', 'https://echo.example.com/path', 'https://user:secret@echo.example.com']:
             with self.subTest(origin=origin), override_settings(PUBLIC_URL=origin), self.assertRaises(ValidationError):
                 build_message(job)
+
+    def test_html_plain_alternative_ignores_stale_body_and_styles(self):
+        launch(self.campaign, self.admin)
+        job = Outbound.objects.get()
+        job.body = 'Old hidden draft'
+        job.html = '<style>p {color:red}</style><p>Hello &amp; welcome</p><p>New message</p>'
+        plain = build_message(job).get_body(preferencelist=('plain',)).get_content()
+        self.assertIn('Hello & welcome\nNew message', plain)
+        self.assertNotIn('Old hidden draft', plain)
+        self.assertNotIn('color:red', plain)

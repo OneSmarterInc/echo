@@ -124,3 +124,61 @@ def remove_suppression(request):
         block.delete()
     # Previously cancelled/failed messages remain unchanged; this permits future campaigns.
     return Response(response_snapshot(request))
+
+
+@api_view(['POST'])
+def campaign_action(request, identifier, action):
+    with transaction.atomic():
+        campaign = get_object_or_404(Campaign.objects.select_for_update(), pk=identifier, deleted_at__isnull=True)
+        if not request.user.is_staff and campaign.owner_id != request.user.pk:
+            raise PermissionDenied()
+        list(Sender.objects.select_for_update().filter(campaign=campaign).order_by('pk'))
+        if campaign.enrollments.filter(outbound__status='sending').exists():
+            raise ValidationError('A message is being submitted. Try again when it finishes.')
+        if action == 'delete':
+            campaign.deleted_at = timezone.now()
+            campaign.status = 'Archived'
+            Outbound.objects.filter(enrollment__campaign=campaign, is_reply=False, status__in=['queued', 'preparing', 'prepared']).update(status='cancelled', error='Campaign deleted.')
+        elif action == 'restore':
+            if campaign.status != 'Archived':
+                raise ValidationError('Only archived campaigns can be restored.')
+            campaign.status = 'Paused' if campaign.enrollments.exists() else 'Draft'
+        elif action == 'resume':
+            if campaign.status != 'Paused':
+                raise ValidationError('Pause the campaign before setting a resume date.')
+            from .scheduling import scheduled_start
+            config = {**campaign.config, 'start': request.data.get('start', '')}
+            start = scheduled_start(config)
+            if not start or start <= timezone.now():
+                raise ValidationError('Choose a future resume date in the campaign time zone.')
+            from .api import sender_scope
+            if campaign.senders.count() != sender_scope(request.user).filter(campaign=campaign, status='Ready').count():
+                raise PermissionDenied('Restore access to every sender before resuming.')
+            campaign.config, campaign.status = config, 'Scheduled'
+        else:
+            raise ValidationError('Unknown campaign action.')
+        campaign.save()
+        Audit.objects.create(actor=request.user, action=f'Campaign {action}', target_kind='campaign', target_id=str(campaign.pk))
+    return Response(response_snapshot(request))
+
+
+@api_view(['POST'])
+def add_group_contact(request, identifier):
+    from .serializers import ContactSerializer
+    serializer = ContactSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    with transaction.atomic():
+        group = get_object_or_404(Group.objects.select_for_update(), pk=identifier)
+        if not request.user.is_staff and group.owner_id != request.user.pk:
+            raise PermissionDenied()
+        data = serializer.validated_data
+        if group.contacts.filter(email__iexact=data['email']).exists():
+            raise ValidationError('This email already belongs to the group.')
+        if group.contacts.count() >= 50000:
+            raise ValidationError('A group can contain at most 50,000 contacts.')
+        Contact.objects.create(group=group, email=data['email'].lower(), name=data.get('name',''), company=data.get('company',''), attributes=data.get('attributes',{}))
+        group.columns = sorted(set(group.columns) | {'email', 'name', 'first_name', 'last_name'} | set(data.get('attributes',{})))
+        group.revision += 1
+        group.save()
+        Audit.objects.create(actor=request.user, action='Added group contact', target_kind='group', target_id=str(group.pk))
+    return Response(response_snapshot(request))

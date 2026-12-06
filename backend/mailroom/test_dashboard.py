@@ -40,3 +40,19 @@ class DashboardTests(TestCase):
         self.assertEqual(self.client.get("/api/recipient-groups/?sort=password").status_code, 400)
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get("/api/recipient-groups/?search=Search").json()["total"], 0)
+
+    def test_inbox_outbound_is_separate_from_campaign_volume(self):
+        launch(self.campaign, self.admin)
+        job = Outbound.objects.get()
+        job.status = 'accepted'
+        job.sent_at = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+        job.save()
+        Outbound.objects.create(enrollment=job.enrollment, is_reply=True, step=-1, due_at=job.sent_at, status='accepted', sent_at=job.sent_at, message_id='<manual-reply@example.com>')
+        data = self.client.get('/api/dashboard/?from=2026-12-05&to=2026-12-05').json()
+        self.assertEqual(data['metrics']['sent'], 1)
+        self.assertEqual(data['metrics']['repliedBack'], 1)
+        self.assertEqual(sum(bucket['sent'] for bucket in data['buckets']), 1)
+        self.assertEqual(data['metrics']['estimatedDelivered'], 1)
+        self.assertEqual(self.client.get('/api/dashboard/?from=2026-12-04&to=2026-12-04').json()['metrics']['repliedBack'], 0)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get('/api/dashboard/?from=2026-12-05&to=2026-12-05').json()['metrics']['repliedBack'], 0)

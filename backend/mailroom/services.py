@@ -22,7 +22,9 @@ def start_time(config):
 
 def allowed_time(config, now):
     from .scheduling import in_window
-    return in_window(config, now)
+    from .scheduling import scheduled_start
+    start = scheduled_start(config)
+    return (not start or start <= now) and in_window(config, now)
 
 
 def sending_pause(config):

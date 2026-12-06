@@ -82,6 +82,36 @@ def render_html(source: str, css: str, name: str, design=None) -> str:
                         protocols=['https', 'mailto'], css_sanitizer=CSSSanitizer(), strip=True)
 
 
+def plain_from_html(source):
+    from html.parser import HTMLParser
+
+    class TextParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.parts = []
+            self.hidden = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in {'script', 'style', 'head'}:
+                self.hidden += 1
+            if not self.hidden and tag in {'p', 'div', 'br', 'tr', 'li', 'h1', 'h2', 'h3'}:
+                self.parts.append('\n')
+
+        def handle_endtag(self, tag):
+            if tag in {'script', 'style', 'head'}:
+                self.hidden = max(0, self.hidden - 1)
+            if not self.hidden and tag in {'p', 'div', 'tr', 'li'}:
+                self.parts.append('\n')
+
+        def handle_data(self, data):
+            if not self.hidden:
+                self.parts.append(data)
+
+    parser = TextParser()
+    parser.feed(source)
+    return '\n'.join(line.strip() for line in ''.join(parser.parts).splitlines() if line.strip())
+
+
 def build_message(outbound):
     enrollment = outbound.enrollment
     sender = enrollment.sender
@@ -101,7 +131,7 @@ def build_message(outbound):
         opt_out = unsubscribe_url(enrollment)
         msg['List-Unsubscribe'] = f'<{opt_out}>'
         msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
-    plain = outbound.body
+    plain = plain_from_html(outbound.html) if outbound.html else outbound.body
     if sender.signature_html:
         plain += '\n\n' + bleach.clean(sender.signature_html, tags=[], strip=True)
     if opt_out:

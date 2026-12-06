@@ -35,7 +35,7 @@ def page_of(query, page):
 
 
 def campaign_query(user):
-    return Campaign.objects.all() if user.is_staff else Campaign.objects.filter(owner=user)
+    return Campaign.objects.filter(deleted_at__isnull=True) if user.is_staff else Campaign.objects.filter(owner=user, deleted_at__isnull=True)
 
 
 def hour_counts(query, field):

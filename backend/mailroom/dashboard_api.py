@@ -30,6 +30,8 @@ def dashboard(request):
     truncate = {"hour": TruncHour, "day": TruncDay, "month": TruncMonth}[grain]
     campaigns = campaign_query(request.user)
     jobs = Outbound.objects.filter(enrollment__campaign__in=campaigns, status="accepted", sent_at__gte=lower, sent_at__lt=upper)
+    replied_back = jobs.filter(is_reply=True).count()
+    jobs = jobs.filter(is_reply=False)
     replies = Incoming.objects.filter(enrollment__campaign__in=campaigns, received_at__gte=lower, received_at__lt=upper)
     def counts(query, field):
         return dict(query.annotate(bucket=truncate(field, tzinfo=dt_timezone.utc)).values("bucket").annotate(n=Count("id")).values_list("bucket", "n"))
@@ -44,6 +46,7 @@ def dashboard(request):
             cursor += timedelta(hours=1) if grain == "hour" else timedelta(days=1)
     metrics = jobs.aggregate(sent=Count("id"), bounceReported=Count("id", filter=Q(delivery="bounce_reported")), estimatedDelivered=Count("id", filter=~Q(delivery__in=["bounce_reported", "bounced"])))
     metrics["replies"] = replies.count()
+    metrics["repliedBack"] = replied_back
     return Response({"metrics": metrics, "buckets": buckets, "grain": grain, "from": start.isoformat(), "to": end.isoformat()})
 
 

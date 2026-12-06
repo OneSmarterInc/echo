@@ -91,7 +91,7 @@ def snapshot(user, selection=None):
         'templates': [{**t.content, 'id': str(t.pk)} for t in selected(owned(Template.objects.all(), user), 'templates')],
         'campaigns': [{**c.config, 'id': str(c.pk), 'name': c.name, 'status': c.status,
                        'senderIds': [str(sender.pk) for sender in c.senders.all()]}
-                      for c in selected(owned(Campaign.objects.all(), user), 'campaigns').prefetch_related('senders')],
+                      for c in selected(owned(Campaign.objects.filter(deleted_at__isnull=True), user), 'campaigns').prefetch_related('senders')],
         'accounts': [{'id': str(a.pk), 'name': a.first_name or a.username, 'email': a.email,
                       'role': 'Super Admin' if a.is_superuser else 'Admin' if a.is_staff else 'User', 'active': a.is_active, 'receiveAlerts': alert_preferences.get(a.pk, False),
                       'senderIds': [str(sender.pk) for sender in a.senders.all()]} for a in accounts],
@@ -261,6 +261,8 @@ def save_campaign(user, data):
     if status == 'Completed' and previous != 'Completed':
         raise ValidationError('Campaign completion is determined by the sending worker.')
     from .campaign_states import validate_transition
+    if campaign and campaign.deleted_at:
+        raise ValidationError('This campaign was deleted.')
     launched = bool(campaign and campaign.enrollments.exists())
     validate_transition(previous, status, launched)
     if launched:
@@ -273,13 +275,15 @@ def save_campaign(user, data):
             raise ValidationError('Campaign name is required, up to 150 characters.')
         if 'senderIds' in data and set(data['senderIds']) != set(str(pk) for pk in campaign.senders.values_list('pk', flat=True)):
             raise ValidationError('Keep the original sending mailboxes after launch.')
-        if set(proposed.get('groupIds', [])) != set(original.get('groupIds', [])) or proposed.get('excludeRecent') != original.get('excludeRecent'):
-            raise ValidationError('Launched campaigns keep their original recipient enrollment.')
-        if proposed != original or name != campaign.name:
+        if not proposed.get('groupIds'):
+            raise ValidationError('Choose at least one recipient group.')
+        from .audience import audience_rows
+        audience_rows(proposed, user)  # Validate group ownership before any writes.
+        if proposed != original or name != campaign.name or (previous == 'Paused' and status == 'Paused'):
             if status != 'Paused':
                 raise ValidationError('Save campaign edits while paused, then resume separately.')
             from .campaign_editing import revise_campaign
-            revise_campaign(campaign, proposed, name)
+            revise_campaign(campaign, proposed, name, user=user)
         if status in ['Running', 'Scheduled'] and campaign.senders.count() != sender_scope(user).filter(campaign=campaign, status='Ready').count():
             raise PermissionDenied('Restore access to all selected sending mailboxes before resuming.')
         if status == 'Draft' or previous == 'Archived' and status != 'Archived':

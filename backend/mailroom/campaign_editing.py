@@ -9,7 +9,7 @@ from .services import next_slot
 
 
 @transaction.atomic
-def revise_campaign(campaign, config, name):
+def revise_campaign(campaign, config, name, user=None):
     if campaign.status != 'Paused':
         raise ValidationError('Pause the campaign before editing its sending plan.')
     if len(config['steps']) < len(campaign.config['steps']):
@@ -24,6 +24,22 @@ def revise_campaign(campaign, config, name):
         raise ValidationError('Email content is being prepared. Try saving again after preparation finishes.')
     campaign.config, campaign.name = config, name
     campaign.save(update_fields=['config', 'name'])
+    from .audience import eligible_contacts
+    senders = list(campaign.senders.order_by('pk'))
+    existing_emails = set(campaign.enrollments.values_list('email', flat=True))
+    additions = []
+    for contact in eligible_contacts(config, user or campaign.owner):
+        if contact.email in existing_emails:
+            continue
+        sender = senders[len(existing_emails) % len(senders)]
+        additions.append(Enrollment(campaign=campaign, sender=sender, email=contact.email,
+            name=contact.name, company=contact.company, attributes=contact.attributes))
+        existing_emails.add(contact.email)
+        if len(additions) == 500:
+            Enrollment.objects.bulk_create(additions, batch_size=500)
+            additions.clear()
+    if additions:
+        Enrollment.objects.bulk_create(additions, batch_size=500)
     updated, created = [], []
     needs_preparation = False
 

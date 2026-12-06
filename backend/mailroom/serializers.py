@@ -177,8 +177,8 @@ class ConfigSerializer(SendingOptionsSerializer):
         for index, step in enumerate(attrs['steps']):
             invalid = {
                 key: ['This field may not be blank.']
-                for key in ['subject', 'body']
-                if not step[key].strip()
+                for key in ['subject', 'html' if step.get('format') == 'html' else 'body']
+                if not step.get(key, '').strip()
             }
             if invalid:
                 errors[index] = invalid

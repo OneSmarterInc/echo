@@ -44,6 +44,6 @@ def audience_summary(config, user, now=None):
             result['count'] += 1
             if len(result['contacts']) < 5:
                 result['contacts'].append({'id': str(contact.id), 'email': contact.email,
-                                           'name': contact.name, 'company': contact.company})
+                                           'name': contact.name, 'company': contact.company, 'attributes': contact.attributes})
     result['excluded'] = result['suppressed'] + result['recent']
     return result

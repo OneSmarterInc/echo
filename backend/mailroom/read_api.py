@@ -96,7 +96,7 @@ def compact_state(request, pages=None):
     selection['suppression'] = [item.email for item in rows['suppression']]
     state = snapshot(user, selection)
     state['pagination'] = pagination
-    state['groups'] = [{'id': str(g.id), 'name': g.name, 'description': g.description, 'revision': g.revision,
+    state['groups'] = [{'id': str(g.id), 'name': g.name, 'description': g.description, 'columns': g.columns, 'revision': g.revision,
                         'contacts': [], 'contactCount': g.contact_count} for g in rows['groups']]
     ids = [c.pk for c in rows['campaigns']]
     job_counts = {row['enrollment__campaign_id']: row for row in Outbound.objects.filter(enrollment__campaign_id__in=ids).values('enrollment__campaign_id').annotate(
@@ -177,7 +177,7 @@ def contacts_page(request, kind, identifier):
     rows, pagination = page_of(query, page)
     items = []
     for c in rows:
-        item = {'id': str(c.pk), 'name': c.name, 'email': c.email, 'company': c.company, 'blocked': c.blocked}
+        item = {'id': str(c.pk), 'name': c.name, 'email': c.email, 'company': c.company, 'attributes': c.attributes, 'blocked': c.blocked}
         if kind == 'campaigns':
             item.update(replied=c.replied, stopped=c.stopped, deliveries=[{
                 'id': str(j.pk), 'step': j.step, 'occurrence': j.occurrence,

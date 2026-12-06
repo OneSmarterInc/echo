@@ -70,7 +70,8 @@ def render_html(source: str, css: str, name: str, design=None) -> str:
     accent = design.get('accent', '#dc304c')
     radius = str(design.get('radius', 6)) + 'px'
     css = css.replace('var(--accent)', accent).replace('var(--radius)', radius)
-    source = source.replace('{{first_name}}', html.escape(name or 'there'))
+    from .personalization import personalize
+    source = personalize(source, name if isinstance(name, dict) else {'first_name': name or ''}, escape=True)
     # Never fetch stylesheets, images, or URLs during email rendering.
     inline = transform(source or '<div></div>', css_text=css, allow_network=False,
                        allow_loading_external_files=False, disable_validation=True)

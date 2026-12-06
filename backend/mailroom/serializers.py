@@ -188,6 +188,20 @@ class ConfigSerializer(SendingOptionsSerializer):
 
 
 class ContactSerializer(serializers.Serializer):
+    attributes = serializers.DictField(
+        child=Text(max_length=2000, allow_blank=True), required=False
+    )
+
+    def validate_attributes(self, value):
+        import re
+        from .personalization import clean_contact_text
+
+        if len(value) > 100 or any(not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key) for key in value):
+            raise serializers.ValidationError(
+                'Use at most 100 named columns, with lowercase letters, numbers and underscores.'
+            )
+        return {key: clean_contact_text(item) for key, item in value.items()}
+
     id = Identifier(required=False)
     email = Email()
     name = Text(max_length=200, allow_blank=True, required=False)
@@ -205,6 +219,10 @@ class ContactSerializer(serializers.Serializer):
 
 
 class GroupSerializer(serializers.Serializer):
+    columns = serializers.ListField(
+        child=serializers.RegexField(r'^[a-z][a-z0-9_]{0,63}$'), max_length=100, required=False
+    )
+
     id = Identifier()
     name = Text(max_length=150)
     description = Text(max_length=300, allow_blank=True, required=False)

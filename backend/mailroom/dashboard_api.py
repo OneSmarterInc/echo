@@ -62,4 +62,4 @@ def groups(request):
     total, size = rows.count(), 20
     page = min(page, max(0, (total - 1) // size))
     rows = rows.order_by(order, "id")[page * size:(page + 1) * size]
-    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "contactCount": g.contact_count, "contacts": []} for g in rows], "page": page, "total": total, "size": size})
+    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "columns": g.columns, "contactCount": g.contact_count, "contacts": []} for g in rows], "page": page, "total": total, "size": size})

@@ -123,7 +123,7 @@ def queue_timing(job, cache):
         return {'nextEligibleAt': None, 'delayReason': 'Campaign is ' + campaign.status.lower()}
     if sender.pk not in cache:
         cache[sender.pk] = mailbox_available(sender, timezone.now())
-    available, reason = cache[sender.pk]
+    available, reason = (timezone.now(), "") if job.is_reply else cache[sender.pk]
     if job.due_at > available:
         available, reason = job.due_at, 'Scheduled message or follow-up delay'
     if not job.is_reply:

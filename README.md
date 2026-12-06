@@ -124,3 +124,9 @@ See [the operations runbook](docs/RUNBOOK.md), [privacy decisions](docs/PRIVACY_
 ## Super Admin and mandatory authenticator rollout
 
 See [native AWS rollout and promotion commands](docs/SUPERADMIN_TOTP_ROLLOUT.md). Existing accounts enroll TOTP on their next sign-in; promote Ammar in place, without recreating the account.
+
+## Reply priority and CSV personalization
+
+Inbox replies bypass Echo campaign hourly/daily caps, sending windows and pacing, and do not consume campaign reservations. They request immediate worker dispatch after commit and take priority over campaign jobs. A reply still waits for an in-flight mailbox submission, an unavailable worker, its own retry delay or provider restrictions. Mailbox permissions, suppression checks and uncertain-submission protection still apply.
+
+CSV imports preserve up to 100 distinct columns (2,000 characters per cell). Headers become lowercase underscore placeholders, such as `First Name` -> `{{first_name}}`. Email remains required. Campaign Step 2 lists fields from the selected groups and can insert into subject, plain text or HTML. Missing fields render blank; a Name column supplies derived first/last names unless explicit columns override them. Custom values are escaped in HTML and cleaned for email headers. Recipient values are copied at launch and retained for follow-ups. Migration 0012 is required. Previously discarded CSV columns cannot be recovered automatically: reimport those groups. Existing campaign enrollments retain their original data.

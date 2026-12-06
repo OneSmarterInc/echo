@@ -120,13 +120,14 @@ class SharedBudgetJourneyTests(TestCase):
     from .tests import MailroomTests
     setUp = MailroomTests.setUp
 
-    def test_campaign_and_reply_share_one_budget_and_queue_explains_wait(self):
+    def test_reply_bypasses_campaign_budget_without_consuming_it(self):
         from unittest.mock import patch
         from .models import Campaign, Enrollment, Outbound
         from .services import launch
         from .tasks import send_one
         from django.utils import timezone as clock
         self.sender.hourly_limit = 1
+        self.sender.limit = 1
         self.sender.save()
         launch(self.campaign, self.admin)
         with patch('mailroom.tasks.smtp') as smtp:
@@ -134,18 +135,15 @@ class SharedBudgetJourneyTests(TestCase):
             send_one(self.sender.pk)
             self.assertEqual(smtp.call_count, 1)
             self.sender.refresh_from_db()
-            self.sender.next_send_at = None
-            self.sender.save()
-            second = Campaign.objects.create(owner=self.admin, name='Second', status='Running', config=self.config)
+            campaign_next_send = self.sender.next_send_at
+            second = Campaign.objects.create(owner=self.admin, name='Second', status='Paused', config=self.config)
             second.senders.add(self.sender)
             enrollment = Enrollment.objects.create(campaign=second, sender=self.sender, email='second@example.com')
             reply = Outbound.objects.create(enrollment=enrollment, step=-1, is_reply=True, subject='Reply', body='Hi', message_id='<budget-reply@example.com>', due_at=clock.now())
             send_one(self.sender.pk)
-            self.assertEqual(smtp.call_count, 1)
+            self.assertEqual(smtp.call_count, 2)
             reply.refresh_from_db()
-            self.assertEqual(reply.status, 'queued')
-        state = self.client.get('/api/state/', HTTP_X_ECHO_COMPACT='1').json()
-        queued = next(row for row in state['queue'] if row['id'] == str(reply.pk))
-        self.assertEqual(queued['delayReason'], 'Hourly limit')
-        self.assertIsNotNone(queued['nextEligibleAt'])
+            self.assertEqual(reply.status, 'accepted')
+            self.sender.refresh_from_db()
+            self.assertEqual(self.sender.next_send_at, campaign_next_send)
         self.assertEqual(SendReservation.objects.filter(sender=self.sender).count(), 1)

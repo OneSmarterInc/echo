@@ -1,4 +1,4 @@
-from .personalization import first_name
+from .personalization import values_for, personalize
 """Edit paused campaign plans without discarding the submission ledger."""
 from django.db import transaction
 from django.utils import timezone
@@ -45,15 +45,15 @@ def revise_campaign(campaign, config, name):
         if slot:
             index, occurrence, due, job = slot
             step = config['steps'][index]
-            first = first_name(enrollment.name)
+            first = values_for(enrollment)
             if job is None:
                 job = Outbound(enrollment=enrollment, step=index, occurrence=occurrence,
                                message_id=f'<{uuid.uuid4()}@{enrollment.sender.email.split("@")[1]}>')
                 created.append(job)
             elif job not in updated:
                 updated.append(job)
-            job.subject = step['subject'].replace('{{first_name}}', first)
-            job.body = step['body'].replace('{{first_name}}', first)
+            job.subject = personalize(step['subject'], first)
+            job.body = personalize(step['body'], first)
             job.html, job.error, job.due_at = '', '', due
             job.status = 'preparing' if step.get('format') == 'html' else 'queued'
             needs_preparation |= job.status == 'preparing'

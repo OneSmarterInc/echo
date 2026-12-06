@@ -86,7 +86,7 @@ def snapshot(user, selection=None):
                      'hourlyLimit': s.hourly_limit, 'minInterval': s.min_interval, 'status': s.status,
                      'sent': usage.get(s.pk, 0), 'signatureHtml': s.signature_html, 'signatureCss': s.signature_css,
                      'lastSync': s.last_sync.isoformat() if s.last_sync else None, 'error': s.error} for s in senders],
-        'groups': [{'id': str(g.pk), 'name': g.name, 'description': g.description, 'revision': g.revision, 'contacts': []}
+        'groups': [{'id': str(g.pk), 'name': g.name, 'description': g.description, 'revision': g.revision, 'columns': g.columns, 'contacts': []}
                    for g in selected(owned(Group.objects.all(), user), 'groups')],
         'templates': [{**t.content, 'id': str(t.pk)} for t in selected(owned(Template.objects.all(), user), 'templates')],
         'campaigns': [{**c.config, 'id': str(c.pk), 'name': c.name, 'status': c.status,
@@ -97,7 +97,7 @@ def snapshot(user, selection=None):
                       'senderIds': [str(sender.pk) for sender in a.senders.all()]} for a in accounts],
         'suppression': [{'email': row.email, 'reason': row.reason if user.is_staff else 'Do not send'} for row in suppressed],
         'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first(),
-        'activity': [f'{row.created.isoformat()} Ã‚Â· {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
+        'activity': [f'{row.created.isoformat()} Ãƒâ€šÃ‚Â· {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
         'queue': [], 'conversations': [], 'hourly': [],
     }
     secrets = {f'senders:{row.pk}': row.credential for row in senders}
@@ -351,18 +351,20 @@ def mutate(request):
                 group = group or Group(id=identifier, owner=request.user)
                 group.name = data['name']
                 group.description = str(data.get('description', group.description))[:300]
+                if 'columns' in data:
+                    group.columns = list(dict.fromkeys(data['columns']))
                 group.revision += 1
                 group.save()
                 if len(data.get('contacts', [])) > 50000:
                     raise ValidationError('Import at most 50,000 contacts at a time.')
                 contacts = {check_email(c['email']): c for c in data.get('contacts', [])}
-                existing = {row['email']: row for row in group.contacts.values('email', 'name', 'company')}
+                existing = {row['email']: row for row in group.contacts.values('email', 'name', 'company', 'attributes')}
                 if len(existing.keys() | contacts.keys()) > 50000:
                     raise ValidationError('A group can contain at most 50,000 contacts.')
                 Contact.objects.bulk_create([
-                    Contact(group=group, email=email, name=c.get('name', existing.get(email, {}).get('name', '')), company=c.get('company', existing.get(email, {}).get('company', '')))
+                    Contact(group=group, email=email, attributes=c.get('attributes', existing.get(email, {}).get('attributes', {})), name=c.get('name', existing.get(email, {}).get('name', '')), company=c.get('company', existing.get(email, {}).get('company', '')))
                     for email, c in contacts.items()
-                ], batch_size=1000, update_conflicts=True, unique_fields=['group', 'email'], update_fields=['name', 'company'])
+                ], batch_size=1000, update_conflicts=True, unique_fields=['group', 'email'], update_fields=['name', 'company', 'attributes'])
             for data in patch.get('templates', []):
                 identifier = check_id(data['id'])
                 template = Template.objects.filter(id=identifier).first()
@@ -507,6 +509,8 @@ def reply(request, identifier):
             Outbound.objects.create(id=identifier, enrollment=enrollment, step=index, is_reply=True,
                                     subject=(last.subject if last.subject.lower().startswith('re:') else 'Re: '+last.subject)[:998],
                                     body=body, due_at=timezone.now(), message_id=f'<{identifier}@{enrollment.sender.email.split("@")[1]}>', in_reply_to=last.message_id)
+        from .tasks import send_one
+        transaction.on_commit(lambda: send_one.apply_async(args=[str(enrollment.sender_id)], expires=30), robust=True)
         Audit.objects.create(actor=request.user, action='Queued a conversation reply')
     return Response(response_snapshot(request))
 

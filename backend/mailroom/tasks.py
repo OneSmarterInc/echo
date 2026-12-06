@@ -1,3 +1,4 @@
+from itertools import chain
 import logging
 import re
 import smtplib
@@ -32,7 +33,7 @@ class MessageBuildError(Exception):
 
 
 def queued_candidates(
-    sender: Sender, campaign_ids: list[UUID], now: datetime,
+    sender: Sender, campaign_ids: list[UUID], now: datetime, replies_only=None,
 ) -> Iterator[Outbound]:
     """Walk due candidates in bounded, locked batches without revisiting a prefix.
 
@@ -44,6 +45,8 @@ def queued_candidates(
     ).filter(
         Q(is_reply=True) | Q(enrollment__campaign_id__in=campaign_ids),
     ).select_related('enrollment__campaign__owner', 'enrollment__sender')
+    if replies_only is not None:
+        candidates = candidates.filter(is_reply=replies_only)
     cursor = None
     while True:
         page = candidates
@@ -84,7 +87,7 @@ def send_one(sender_id):
     # Serialize every campaign and manual reply sharing this mailbox.
     with transaction.atomic():
         sender = Sender.objects.select_for_update(skip_locked=True).filter(id=sender_id, status='Ready').first()
-        if not sender or (sender.next_send_at and sender.next_send_at > timezone.now()):
+        if not sender:
             return
         if Outbound.objects.filter(enrollment__sender=sender, status='sending').exists():
             return
@@ -92,13 +95,12 @@ def send_one(sender_id):
         from .scheduling import mailbox_available
         from .models import SendReservation
         available, _ = mailbox_available(sender, now)
-        if available > now:
-            return
         eligible_campaigns = [c.id for c in Campaign.objects.filter(
             status__in=['Running', 'Scheduled'], senders=sender
         ) if allowed_time(c.config, now)]
         job = None
-        for item in queued_candidates(sender, eligible_campaigns, now):
+        for item in chain(queued_candidates(sender, [], now, True),
+                          queued_candidates(sender, eligible_campaigns, now, False) if available <= now else ()):
             enrollment = item.enrollment
             owner = enrollment.campaign.owner
             if not owner.is_active or (not owner.is_staff and not sender.users.filter(pk=owner.id).exists()):
@@ -124,9 +126,11 @@ def send_one(sender_id):
         job.attempted_at = timezone.now()
         job.save(update_fields=['status', 'attempts', 'attempted_at', 'read_receipt_requested', 'image_tracking'])
         from .services import sending_pause
-        sender.next_send_at = timezone.now() + timedelta(seconds=max(sender.min_interval, sending_pause(job.enrollment.campaign.config)))
-        sender.save(update_fields=['next_send_at'])
-        reservation = SendReservation.objects.create(sender=sender, reserved_at=job.attempted_at)
+        reservation = None
+        if not job.is_reply:
+            sender.next_send_at = timezone.now() + timedelta(seconds=max(sender.min_interval, sending_pause(job.enrollment.campaign.config)))
+            sender.save(update_fields=['next_send_at'])
+            reservation = SendReservation.objects.create(sender=sender, reserved_at=job.attempted_at)
     # Commit 'sending' before network I/O; all other workers respect the reservation.
     client = None
     submitted = False
@@ -223,7 +227,7 @@ def send_one(sender_id):
     with transaction.atomic():
         # Persist mailbox state and job outcome together while holding the shared lock.
         current_sender = Sender.objects.select_for_update().get(pk=sender.pk)
-        if auth_failure:
+        if auth_failure and reservation is not None:
             reservation.delete()
             current_sender.next_send_at = None
         if mailbox_fault:

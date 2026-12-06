@@ -1,4 +1,4 @@
-from .personalization import first_name
+from .personalization import values_for, personalize
 import uuid
 import secrets
 from django.db import transaction
@@ -35,9 +35,9 @@ def sending_pause(config):
 
 def make_outbound(enrollment, index, due, occurrence=1):
     step = enrollment.campaign.config['steps'][index]
-    first = first_name(enrollment.name)
-    body = step['body'].replace('{{first_name}}', first)
-    subject = step['subject'].replace('{{first_name}}', first)
+    first = values_for(enrollment)
+    body = personalize(step['body'], first)
+    subject = personalize(step['subject'], first)
     return Outbound.objects.get_or_create(enrollment=enrollment, step=index, occurrence=occurrence, defaults={
         'message_id': f'<{uuid.uuid4()}@{enrollment.sender.email.split("@")[1]}>',
         'due_at': due, 'subject': subject, 'body': body,
@@ -74,9 +74,9 @@ def schedule_next(enrollment):
         index, occurrence, due, existing = slot
         if existing:
             step = enrollment.campaign.config['steps'][index]
-            first = first_name(enrollment.name)
-            existing.subject = step['subject'].replace('{{first_name}}', first)
-            existing.body = step['body'].replace('{{first_name}}', first)
+            first = values_for(enrollment)
+            existing.subject = personalize(step['subject'], first)
+            existing.body = personalize(step['body'], first)
             existing.html = render_html(step.get('html', ''), step.get('css', ''), first, step) if step.get('format') == 'html' else ''
             existing.status, existing.error, existing.due_at = 'queued', '', due
             existing.save(update_fields=['status', 'error', 'due_at', 'subject', 'body', 'html'])
@@ -104,12 +104,12 @@ def launch(campaign: Campaign, user):
         jobs.clear()
     for count, contact in enumerate(eligible_contacts(config, user), start=1):
         sender = senders[(count-1) % len(senders)]
-        enrollment = Enrollment(campaign=campaign, sender=sender, email=contact.email, name=contact.name, company=contact.company)
-        first = first_name(contact.name)
+        enrollment = Enrollment(campaign=campaign, sender=sender, email=contact.email, name=contact.name, company=contact.company, attributes=contact.attributes)
+        first = values_for(contact)
         enrollments.append(enrollment)
         jobs.append(Outbound(enrollment=enrollment, step=0, message_id=f'<{uuid.uuid4()}@{sender.email.split("@")[1]}>',
-                             due_at=due, subject=step['subject'].replace('{{first_name}}', first),
-                             body=step['body'].replace('{{first_name}}', first), status='preparing' if needs_render else 'queued'))
+                             due_at=due, subject=personalize(step['subject'], first),
+                             body=personalize(step['body'], first), status='preparing' if needs_render else 'queued'))
         if len(enrollments) == 500:
             flush_batch()
     if enrollments:

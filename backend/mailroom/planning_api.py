@@ -25,6 +25,11 @@ def preview_audience(request):
     if start and start <= timezone.now():
         raise ValidationError('Choose a future time in the selected time zone, or clear it to start now.')
     result = audience_summary(config, request.user)
+    from .models import Group
+    groups = Group.objects.filter(pk__in=config['groupIds'])
+    result['columns'] = sorted({key for group in groups for key in (group.columns or ['email', 'name', 'first_name', 'last_name', 'company'])})
+    if 'name' in result['columns']:
+        result['columns'] = sorted(set(result['columns']) | {'first_name', 'last_name'})
     result['startUtc'] = start.isoformat() if start else None
     result['timezone'] = config['timezone']
     from .api import sender_scope

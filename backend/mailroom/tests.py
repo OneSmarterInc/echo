@@ -378,7 +378,7 @@ To: recipient@example.com
         self.assertEqual(job.status, 'accepted')
         self.assertEqual(Outbound.objects.filter(status='cancelled').count(), 101)
         pages = [q['sql'] for q in queries if 'ORDER BY "mailroom_outbound"."due_at"' in q['sql']]
-        self.assertEqual(len(pages), 2)
+        self.assertEqual(len(pages), 3)  # Reply-priority scan plus two campaign pages.
         self.assertTrue(all('LIMIT 100' in sql for sql in pages))
         connect.return_value.send_message.assert_called_once()
 

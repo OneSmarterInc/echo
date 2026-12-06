@@ -66,6 +66,7 @@ class Sender(models.Model):
 
 
 class Group(models.Model):
+    columns = models.JSONField(default=list, blank=True)
     revision = models.PositiveBigIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -74,6 +75,7 @@ class Group(models.Model):
 
 
 class Contact(models.Model):
+    attributes = models.JSONField(default=dict, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     group = models.ForeignKey(Group, related_name='contacts', on_delete=models.CASCADE)
     email = models.EmailField()
@@ -106,6 +108,7 @@ class Campaign(models.Model):
 
 
 class Enrollment(models.Model):
+    attributes = models.JSONField(default=dict, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     campaign = models.ForeignKey(Campaign, related_name='enrollments', on_delete=models.PROTECT)
     sender = models.ForeignKey(Sender, on_delete=models.PROTECT)

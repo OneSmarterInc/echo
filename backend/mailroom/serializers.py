@@ -143,6 +143,8 @@ class TimeBlockSerializer(serializers.Serializer):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    stepDailyLimit = Integer(min_value=1, max_value=10000, required=False, allow_null=True)
+    stepHourlyLimit = Integer(min_value=1, max_value=1000, required=False, allow_null=True)
     timeBlocks = TimeBlockSerializer(many=True, required=False, allow_empty=True)
     imageTracking = Boolean(required=False)
     requestReadReceipt = Boolean(required=False)

@@ -266,7 +266,7 @@ def save_campaign(user, data):
     launched = bool(campaign and campaign.enrollments.exists())
     validate_transition(previous, status, launched)
     if launched:
-        editable = ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval', 'sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking', 'timeBlocks']
+        editable = ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval', 'sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking', 'timeBlocks', 'stepDailyLimit', 'stepHourlyLimit']
         proposed = {**campaign.config, **{key: data[key] for key in editable if key in data}}
         proposed = validate_config(proposed)
         original = validate_config(campaign.config)
@@ -301,7 +301,7 @@ def save_campaign(user, data):
     if owned(Group.objects.all(), user).filter(id__in=group_ids).count() != len(set(group_ids)):
         raise PermissionDenied('Recipient group access denied.')
     config = {k: data.get(k) for k in ['groupIds', 'steps', 'excludeRecent', 'start', 'timezone', 'windowStart', 'windowEnd', 'weekdays', 'interval']}
-    config.update({key: data[key] for key in ['sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking', 'timeBlocks'] if key in data})
+    config.update({key: data[key] for key in ['sendingDays', 'randomizeInterval', 'intervalMax', 'requestReadReceipt', 'imageTracking', 'timeBlocks', 'stepDailyLimit', 'stepHourlyLimit'] if key in data})
     config = validate_config(config)
     name = str(data.get('name', '')).strip()
     if not name or len(name) > 150:

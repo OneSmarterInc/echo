@@ -94,7 +94,8 @@ def send_one(sender_id):
         now = timezone.now()
         from .scheduling import mailbox_available
         from .models import SendReservation
-        available, _ = mailbox_available(sender, now)
+        available, _ = mailbox_available(sender, now, spacing_only=True)
+        capacity = {}
         eligible_campaigns = [c.id for c in Campaign.objects.filter(
             status__in=['Running', 'Scheduled'], senders=sender
         ) if allowed_time(c.config, now)]
@@ -114,6 +115,12 @@ def send_one(sender_id):
                 continue
             if not item.is_reply and (enrollment.campaign.status not in ['Running', 'Scheduled'] or not allowed_time(enrollment.campaign.config, timezone.now())):
                 continue
+            if not item.is_reply:
+                key = (enrollment.campaign_id, item.step)
+                if key not in capacity:
+                    capacity[key] = mailbox_available(sender, now, enrollment.campaign, item.step)[0]
+                if capacity[key] > now:
+                    continue
             job = item
             break
         if not job:
@@ -130,7 +137,7 @@ def send_one(sender_id):
         if not job.is_reply:
             sender.next_send_at = timezone.now() + timedelta(seconds=max(sender.min_interval, sending_pause(job.enrollment.campaign.config)))
             sender.save(update_fields=['next_send_at'])
-            reservation = SendReservation.objects.create(sender=sender, reserved_at=job.attempted_at)
+            reservation = SendReservation.objects.create(sender=sender, campaign=job.enrollment.campaign, step=job.step, reserved_at=job.attempted_at)
     # Commit 'sending' before network I/O; all other workers respect the reservation.
     client = None
     submitted = False

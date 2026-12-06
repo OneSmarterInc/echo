@@ -58,8 +58,8 @@ class ScheduleWindowsTests(SimpleTestCase):
         instant = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
         sender = SimpleNamespace(pk=1, status='Ready')
         campaign = SimpleNamespace(pk=2, status='Running', config=self.config)
-        job = SimpleNamespace(status='queued', is_reply=False, due_at=instant, enrollment=SimpleNamespace(sender=sender, campaign=campaign))
-        cache = {sender.pk: (instant, '')}
+        job = SimpleNamespace(status='queued', step=0, is_reply=False, due_at=instant, enrollment=SimpleNamespace(sender=sender, campaign=campaign))
+        cache = {(sender.pk, campaign.pk, 0): (instant, '')}
         with patch('mailroom.scheduling.next_window', return_value=instant) as calculate:
             for _ in range(50):
                 queue_timing(job, cache)

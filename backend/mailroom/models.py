@@ -217,12 +217,15 @@ class CampaignPreparation(models.Model):
 
 
 class SendReservation(models.Model):
-    """Durable attempt budget shared by campaigns and manual replies."""
+    """Durable campaign-step attempt budget; manual replies are excluded."""
+    campaign = models.ForeignKey(Campaign, null=True, blank=True, on_delete=models.PROTECT)
+    step = models.PositiveSmallIntegerField(null=True, blank=True)
     sender = models.ForeignKey(Sender, on_delete=models.CASCADE)
     reserved_at = models.DateTimeField()
 
     class Meta:
-        indexes = [models.Index(fields=['sender', 'reserved_at'])]
+        indexes = [models.Index(fields=['sender', 'reserved_at']),
+                   models.Index(fields=['sender', 'campaign', 'step', 'reserved_at'], name='reservation_step_time_idx')]
 
 
 class AlertPreference(models.Model):

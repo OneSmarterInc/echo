@@ -93,7 +93,7 @@ def followup_due(config, anchor, days):
     return next_window(config, local.astimezone(dt_timezone.utc))
 
 
-def mailbox_available(sender, now):
+def mailbox_available(sender, now, campaign=None, step=None, *, spacing_only=False):
     """Call under the sender lock when reserving; read-only for queue previews."""
     from .models import SendReservation
     available, reason = now, ''
@@ -103,8 +103,19 @@ def mailbox_available(sender, now):
     latest = recent.order_by('-reserved_at').values_list('reserved_at', flat=True).first()
     if latest and latest + timedelta(seconds=sender.min_interval) > available:
         available, reason = latest + timedelta(seconds=sender.min_interval), 'Spacing between emails'
-    for duration, cap, label in [(timedelta(hours=24), sender.limit, 'Rolling 24-hour limit'),
-                                  (timedelta(hours=1), sender.hourly_limit, 'Hourly limit')]:
+    if spacing_only:
+        return available, reason
+    daily, hourly = sender.limit, sender.hourly_limit
+    if campaign is not None:
+        from django.db.models import Q
+        # Old reservations have no reliable scope. Conservatively retain their
+        # pressure until they age out (24h), rather than silently resetting usage.
+        recent = recent.filter(Q(campaign=campaign, step=step) | Q(campaign__isnull=True))
+        daily = campaign.config.get('stepDailyLimit') or daily
+        hourly = campaign.config.get('stepHourlyLimit') or hourly
+    prefix = 'Campaign step: ' if campaign is not None else ''
+    for duration, cap, label in [(timedelta(hours=24), daily, prefix + 'Rolling 24-hour limit'),
+                                  (timedelta(hours=1), hourly, prefix + 'Hourly limit')]:
         window = recent.filter(reserved_at__gt=now-duration).order_by('-reserved_at')
         # The cap-th newest must expire before one more reservation is possible.
         boundary = window.values_list('reserved_at', flat=True)[cap-1:cap].first()
@@ -121,9 +132,10 @@ def queue_timing(job, cache):
         return {'nextEligibleAt': None, 'delayReason': 'Sender is not ready'}
     if not job.is_reply and campaign.status not in ['Running', 'Scheduled']:
         return {'nextEligibleAt': None, 'delayReason': 'Campaign is ' + campaign.status.lower()}
-    if sender.pk not in cache:
-        cache[sender.pk] = mailbox_available(sender, timezone.now())
-    available, reason = (timezone.now(), "") if job.is_reply else cache[sender.pk]
+    scope = (sender.pk, campaign.pk, job.step)
+    if not job.is_reply and scope not in cache:
+        cache[scope] = mailbox_available(sender, timezone.now(), campaign, job.step)
+    available, reason = (timezone.now(), "") if job.is_reply else cache[scope]
     if job.due_at > available:
         available, reason = job.due_at, 'Scheduled message or follow-up delay'
     if not job.is_reply:

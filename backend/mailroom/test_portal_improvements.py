@@ -151,8 +151,8 @@ class PortalImprovementsTests(TestCase):
         self.assertEqual(batch.status, 'complete')
         self.assertEqual(client.send_message.call_count, 2)
         subjects = [str(call.args[0]['Subject']) for call in client.send_message.call_args_list]
-        self.assertTrue(subjects[0].startswith('[Test] Hi'))
-        self.assertEqual(subjects[1], '[Test] Following up')
+        self.assertEqual(subjects[0], 'Hi ')
+        self.assertEqual(subjects[1], 'Following up')
         self.assertEqual(Outbound.objects.count(), 0)
         self.assertEqual(SendReservation.objects.count(), 0)
         self.assertEqual(

@@ -136,7 +136,7 @@ def send_test_message(identifier):
         fields = {'email': item['email'], 'first_name': '', 'last_name': '', 'name': ''}
         outbound = SimpleNamespace(
             enrollment=SimpleNamespace(sender=batch.sender, email=item['email'], from_email=batch.payload.get('fromEmail', ''), from_name=batch.payload.get('fromName', '')),
-            subject='[Test] ' + personalize(step['subject'], fields),
+            subject=personalize(step['subject'], fields),
             body=personalize(step['body'], fields),
             html=render_html(step.get('html', ''), step.get('css', ''), fields, step)
             if step.get('format') == 'html'

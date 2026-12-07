@@ -95,3 +95,36 @@ class PreviewUnsubscribeTests(TestCase):
                 email='recipient@example.com', reason='Unsubscribed'
             ).exists()
         )
+
+    def test_preview_page_uses_saved_sender_name_and_escapes_it(self):
+        batch = self.batch()
+        batch.payload['fromName'] = 'One Smarter <Team>'
+        batch.save(update_fields=['payload'])
+        path = urlsplit(preview_unsubscribe_url(batch, 0)).path
+        public = APIClient()
+        for response in [public.get(path), public.post(path)]:
+            self.assertContains(response, 'Sender: <strong>One Smarter &lt;Team&gt;</strong>')
+        self.assertFalse(Suppression.objects.exists())
+
+    def test_real_page_uses_enrollment_sender_name(self):
+        launch(self.campaign, self.admin)
+        enrollment = Enrollment.objects.get()
+        enrollment.from_name = 'One Smarter'
+        enrollment.save(update_fields=['from_name'])
+        path = f'/api/unsubscribe/{enrollment.token}/'
+        public = APIClient()
+        for response in [public.get(path), public.post(path)]:
+            self.assertContains(response, 'Sender: <strong>One Smarter</strong>')
+
+    def test_preview_legacy_or_blank_name_falls_back_to_mailbox(self):
+        batch = self.batch()
+        path = urlsplit(preview_unsubscribe_url(batch, 0)).path
+        for value in [None, '', '   ']:
+            if value is None:
+                batch.payload.pop('fromName', None)
+            else:
+                batch.payload['fromName'] = value
+            batch.save(update_fields=['payload'])
+            self.assertContains(
+                APIClient().get(path), f'Sender: <strong>{self.sender.name}</strong>'
+            )

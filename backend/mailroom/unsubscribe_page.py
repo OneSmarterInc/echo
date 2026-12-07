@@ -4,7 +4,7 @@ from html import escape
 def render_page(enrollment, complete=False, preview=False):
     local, domain = enrollment.email.rsplit('@', 1)
     address = escape(local[:1] + '***@' + domain)
-    sender = escape(enrollment.sender.name or enrollment.sender.email)
+    sender = escape(getattr(enrollment, 'from_name', '').strip() or enrollment.sender.name or enrollment.sender.email)
     title = 'You have been unsubscribed' if complete else 'Unsubscribe from our emails'
     content = '<p>Your address is blocked from future campaign emails, follow-ups, preview sends and inbox replies from this portal. Messages already being sent may still arrive.</p>' if complete else '<p>Confirm below to stop future emails from this portal. No login is needed.</p><form method="post"><button type="submit">Unsubscribe</button></form>'
     if preview:

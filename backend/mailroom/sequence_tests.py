@@ -228,5 +228,5 @@ def preview_unsubscribe(request, token):
     except (signing.BadSignature, CampaignTestBatch.DoesNotExist, KeyError, IndexError, TypeError, ValueError):
         return HttpResponse('Link not found.', status=404)
     # Deliberately no writes: test links must never create a real suppression.
-    enrollment = SimpleNamespace(email=item['email'], sender=batch.sender)
+    enrollment = SimpleNamespace(email=item['email'], sender=batch.sender, from_name=batch.payload.get('fromName', ''))
     return HttpResponse(render_page(enrollment, complete=request.method == 'POST', preview=True), headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})

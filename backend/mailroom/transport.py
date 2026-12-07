@@ -8,7 +8,8 @@ from email.message import EmailMessage
 from email.utils import formataddr
 
 import bleach
-from bleach.css_sanitizer import CSSSanitizer
+from bleach.css_sanitizer import CSSSanitizer, ALLOWED_CSS_PROPERTIES
+from lxml import html as lxml_html
 from cryptography.fernet import Fernet, MultiFernet
 from django.conf import settings
 from premailer import transform
@@ -72,14 +73,35 @@ def render_html(source: str, css: str, name: str, design=None) -> str:
     css = css.replace('var(--accent)', accent).replace('var(--radius)', radius)
     from .personalization import personalize
     source = personalize(source, name if isinstance(name, dict) else {'first_name': name or ''}, escape=True)
+    # Remove active content before inlining; removing only tags would expose CSS/script text.
+    tree = lxml_html.document_fromstring(source or '<div></div>')
+    for node in tree.xpath('//script|//iframe|//object|//embed|//link|//meta|//base|//form|//svg|//math'):
+        node.drop_tree()
+    source = lxml_html.tostring(tree, encoding='unicode')
     # Never fetch stylesheets, images, or URLs during email rendering.
     inline = transform(source or '<div></div>', css_text=css, allow_network=False,
-                       allow_loading_external_files=False, disable_validation=True)
+                       allow_loading_external_files=False, disable_validation=True, exclude_pseudoclasses=False,
+                       include_star_selectors=True, disable_leftover_css=True)
+    tree = lxml_html.document_fromstring(inline)
+    for node in tree.xpath('//style|//script|//head'):
+        node.drop_tree()
+    body = tree.find('body')
+    if body is not None:
+        body.tag = 'div'  # Preserve body styles when embedding the safe email fragment.
+        inline = lxml_html.tostring(body, encoding='unicode')
+    else:
+        inline = lxml_html.tostring(tree, encoding='unicode')
+    layout_properties = {'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+                         'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+                         'max-width', 'min-width', 'max-height', 'min-height', 'border', 'border-top',
+                         'border-right', 'border-bottom', 'border-left', 'border-width', 'border-style',
+                         'border-radius', 'box-sizing', 'border-spacing', 'table-layout', 'word-break',
+                         'overflow-wrap'}
     return bleach.clean(inline, tags=['div', 'p', 'span', 'br', 'h1', 'h2', 'h3', 'table',
                         'tbody', 'thead', 'tr', 'td', 'th', 'a', 'img', 'strong', 'em', 'ul', 'ol', 'li', 'hr'],
                         attributes={'*': ['style'], 'a': ['href'], 'img': ['src', 'alt', 'width', 'height'],
                                     'table': ['width', 'cellpadding', 'cellspacing'], 'td': ['width', 'align']},
-                        protocols=['https', 'mailto'], css_sanitizer=CSSSanitizer(), strip=True)
+                        protocols=['https', 'mailto'], css_sanitizer=CSSSanitizer(allowed_css_properties=ALLOWED_CSS_PROPERTIES | layout_properties), strip=True)
 
 
 def plain_from_html(source):
@@ -136,15 +158,21 @@ def build_message(outbound):
         opt_out = unsubscribe_url(enrollment)
         msg['List-Unsubscribe'] = f'<{opt_out}>'
         msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
-    plain = plain_from_html(outbound.html) if outbound.html else outbound.body
+    content_html = outbound.html
+    if not outbound.is_reply:
+        step = enrollment.campaign.config['steps'][outbound.step]
+        if step.get('format') == 'html':
+            from .personalization import values_for
+            content_html = render_html(step.get('html', ''), step.get('css', ''), values_for(enrollment), step)
+    plain = plain_from_html(content_html) if content_html else outbound.body
     if sender.signature_html:
         plain += '\n\n' + bleach.clean(sender.signature_html, tags=[], strip=True)
     if opt_out:
         plain += '\n\nUnsubscribe. ' + opt_out
     msg.set_content(plain)
     track_image = outbound.image_tracking and not outbound.is_reply
-    if outbound.html or sender.signature_html or track_image or opt_out:
-        content = outbound.html or '<p>' + html.escape(outbound.body).replace('\n', '<br>') + '</p>'
+    if content_html or sender.signature_html or track_image or opt_out:
+        content = content_html or '<p>' + html.escape(outbound.body).replace('\n', '<br>') + '</p>'
         if sender.signature_html:
             content += render_html(sender.signature_html, sender.signature_css, '')
         if track_image:

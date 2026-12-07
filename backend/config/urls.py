@@ -1,7 +1,8 @@
 from django.urls import path
-from mailroom import sequence_tests, queue_api, mfa, dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
+from mailroom import email_render_api, sequence_tests, queue_api, mfa, dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
 
 urlpatterns = [
+    path("api/email/render/", email_render_api.preview),
     path("api/campaign-tests/", sequence_tests.create_test),
     path("api/campaign-tests/<uuid:identifier>/", sequence_tests.test_status),
     path("api/sending-queue/", queue_api.queue),

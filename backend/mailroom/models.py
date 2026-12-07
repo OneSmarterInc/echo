@@ -110,6 +110,7 @@ class Campaign(models.Model):
 
 class Enrollment(models.Model):
     from_email = models.EmailField(blank=True, default='')
+    from_name = models.CharField(max_length=200, blank=True, default='')
     attributes = models.JSONField(default=dict, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     campaign = models.ForeignKey(Campaign, related_name='enrollments', on_delete=models.PROTECT)

@@ -116,9 +116,10 @@ def build_message(outbound):
     enrollment = outbound.enrollment
     sender = enrollment.sender
     msg = EmailMessage()
-    from .sender_identity import from_address
+    from .sender_identity import from_address, from_name
     address = from_address(sender, getattr(enrollment, 'from_email', ''))
-    msg['From'] = formataddr((sender.name, address))
+    name = from_name(sender, getattr(enrollment, 'from_name', ''))
+    msg['From'] = formataddr((name, address))
     if address.lower() != sender.email.lower():
         msg['Reply-To'] = formataddr((sender.name, sender.email))
     msg['To'] = enrollment.email

@@ -2,11 +2,11 @@
 
 ## From address
 
-Each selected mailbox has an optional From email input in campaign step 1. Blank uses the mailbox email. Only valid addresses on the same domain are accepted. SMTP credentials, envelope sender/bounce handling, and quotas continue to use the original mailbox. Replies explicitly route to that mailbox through Reply-To, so Echo can correlate and display them. The visible display name and signature remain those of the selected mailbox. Email clients can expose Reply-To or authentication details; this does not conceal the underlying transport account.
+Each selected mailbox has an optional From email input in campaign step 1. Blank uses the mailbox email. Only valid addresses on the same domain are accepted. SMTP credentials, envelope sender/bounce handling, and quotas continue to use the original mailbox. Replies explicitly route to that mailbox through Reply-To, so Echo can correlate and display them. The optional Sender name overrides the visible display name; blank uses the SMTP account name. Both fields show SMTP values as placeholders. The signature remains that of the selected mailbox. Email clients can expose Reply-To or authentication details; this does not conceal the underlying transport account.
 
 IONOS Mail Basic/Business documents same-domain alternate sender support: https://www.ionos.com/help/email/general-topics/important-change-for-sending-emails-with-different-sender-addresses/ . IONOS Exchange is excluded. Other providers may require a configured alias or send-as permission. Use an address you are authorized to use and verify one controlled test after deployment; automated tests mock SMTP.
 
-Migration 0016 adds Enrollment.from_email. Newly enrolled recipients snapshot the campaign identity. A paused edit can update recipients who have never had an accepted or uncertain submission. Existing conversations preserve their identity for follow-ups and inbox replies. Already sent messages are never changed. Sequence tests use the selected From address too. No new environment variables or credentials are needed.
+Migration 0016 adds Enrollment.from_email; migration 0017 adds Enrollment.from_name. Newly enrolled recipients snapshot the campaign identity. A paused edit can update recipients who have never had an accepted or uncertain submission. Existing conversations preserve their identity for follow-ups and inbox replies. Already sent messages are never changed. Sequence tests use the selected From address too. No new environment variables or credentials are needed.
 
 ## Restart behavior
 

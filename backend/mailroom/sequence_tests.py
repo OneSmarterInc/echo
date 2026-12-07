@@ -26,6 +26,7 @@ class TestRequest(serializers.Serializer):
     requestId = serializers.UUIDField()
     senderId = serializers.UUIDField()
     fromEmail = serializers.EmailField(required=False, allow_blank=True)
+    fromName = serializers.CharField(max_length=200, required=False, allow_blank=True)
     emails = serializers.ListField(child=serializers.EmailField(), min_length=1, max_length=5)
     steps = serializers.ListField(child=StepSerializer(), min_length=1, max_length=20)
 
@@ -75,8 +76,8 @@ def create_test(request):
     ]
     if not messages:
         raise ValidationError('Add at least one active email.')
-    from .sender_identity import from_address
-    payload = {'messages': messages, 'fromEmail': from_address(sender, values.get('fromEmail', ''))}
+    from .sender_identity import from_address, from_name
+    payload = {'messages': messages, 'fromEmail': from_address(sender, values.get('fromEmail', '')), 'fromName': from_name(sender, values.get('fromName', ''))}
     with transaction.atomic():
         batch, created = CampaignTestBatch.objects.get_or_create(
             owner=request.user,
@@ -134,7 +135,7 @@ def send_test_message(identifier):
         step = item['step']
         fields = {'email': item['email'], 'first_name': '', 'last_name': '', 'name': ''}
         outbound = SimpleNamespace(
-            enrollment=SimpleNamespace(sender=batch.sender, email=item['email'], from_email=batch.payload.get('fromEmail', '')),
+            enrollment=SimpleNamespace(sender=batch.sender, email=item['email'], from_email=batch.payload.get('fromEmail', ''), from_name=batch.payload.get('fromName', '')),
             subject='[Test] ' + personalize(step['subject'], fields),
             body=personalize(step['body'], fields),
             html=render_html(step.get('html', ''), step.get('css', ''), fields, step)

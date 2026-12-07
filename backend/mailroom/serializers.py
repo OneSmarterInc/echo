@@ -150,6 +150,9 @@ class TimeBlockSerializer(serializers.Serializer):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    fromNames = serializers.DictField(
+        child=serializers.CharField(max_length=200, allow_blank=True), required=False
+    )
     fromEmails = serializers.DictField(
         child=serializers.EmailField(allow_blank=True), required=False
     )

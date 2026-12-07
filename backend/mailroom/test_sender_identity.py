@@ -121,3 +121,39 @@ class SenderIdentityTests(TestCase):
             connect.assert_not_called()
         self.campaign.refresh_from_db()
         self.assertEqual(self.campaign.status, 'Paused')
+
+    def test_display_name_overrides_and_blank_defaults(self):
+        from .sender_identity import from_name
+        self.campaign.config['fromNames'] = {str(self.sender.pk): 'Akshay Kumar'}
+        job = self.launch_alias()
+        self.assertEqual(build_message(job)['From'], 'Akshay Kumar <alex@example.com>')
+        job.is_reply = True
+        self.assertEqual(build_message(job)['From'], 'Akshay Kumar <alex@example.com>')
+        self.assertEqual(from_name(self.sender, '   '), self.sender.name)
+        self.assertEqual(from_address(self.sender, '   '), self.sender.email)
+        job.enrollment.from_name = ''
+        job.enrollment.from_email = ''
+        self.assertEqual(build_message(job)['From'], 'Sender <sender@example.com>')
+        with self.assertRaises(ValidationError):
+            from_name(self.sender, 'Akshay\r\nBcc: other@example.com')
+
+    def test_sender_name_snapshot_survives_campaign_edit(self):
+        self.campaign.config['fromNames'] = {str(self.sender.pk): 'Akshay Kumar'}
+        job = self.launch_alias()
+        Outbound.objects.filter(pk=job.pk).update(status='accepted', sent_at=timezone.now())
+        self.campaign.status = 'Paused'
+        self.campaign.save()
+        config = deepcopy(self.campaign.config)
+        config['fromNames'][str(self.sender.pk)] = 'Different name'
+        revise_campaign(self.campaign, config, self.campaign.name)
+        self.assertEqual(Enrollment.objects.get().from_name, 'Akshay Kumar')
+        self.assertEqual(build_message(Outbound.objects.get(step=1))['From'], 'Akshay Kumar <alex@example.com>')
+
+    def test_test_send_uses_name_and_email_defaults_independently(self):
+        response = self.client.post('/api/campaign-tests/', {'requestId': str(uuid.uuid4()), 'senderId': str(self.sender.pk), 'fromEmail': '', 'fromName': 'Akshay Kumar', 'emails': ['test@example.com'], 'steps': self.config['steps']}, format='json')
+        self.assertEqual(response.status_code, 202)
+        client = MagicMock()
+        client.send_message.return_value = {}
+        with patch('mailroom.sequence_tests.smtp', return_value=client):
+            send_test_message(CampaignTestBatch.objects.get().pk)
+        self.assertEqual(client.send_message.call_args.args[0]['From'], 'Akshay Kumar <sender@example.com>')

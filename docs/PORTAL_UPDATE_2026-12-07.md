@@ -66,3 +66,7 @@ If a command fails before health passes, keep maintenance enabled and inspect th
 The Start time field has a repeatable button that fills the current wall-clock date and time in the selected campaign time zone. It uses the device clock and handles daylight saving and date rollover.
 
 Preview unsubscribe links use separately signed tokens and a read-only GET/POST route. Real unsubscribe links continue to suppress the address across the portal, stop enrollments, and cancel queued/preparing/prepared jobs. Preview sends recheck suppression before SMTP submission. Already submitted messages cannot be recalled. No new migration or environment variable is required.
+
+## Automatic pacing summary correction
+
+Campaign details now use automatic spacing when autoSpacing is enabled, rather than displaying the retained manual interval. A 09:00–17:00 window with 100 emails per sender per step gives approximately 288 seconds. Custom windows with different daily durations show a range. Manual and randomized pacing remain unchanged when automatic spacing is disabled. Backend regression coverage confirms a stale 600-second manual value does not override automatic step pacing. No backend runtime, migration, or environment change is required for this display correction.

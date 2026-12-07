@@ -66,7 +66,8 @@ class PortalImprovementsTests(TestCase):
     def test_automatic_step_pacing_and_separate_followup(self):
         now = timezone.now().replace(hour=10, minute=0, second=0, microsecond=0)
         self.campaign.config.update(
-            autoSpacing=True, stepDailyLimit=100, windowStart='09:00', windowEnd='17:00'
+            autoSpacing=True, stepDailyLimit=100, windowStart='09:00', windowEnd='17:00',
+            interval=600, minInterval=600, maxInterval=900, randomizeInterval=True
         )
         self.assertEqual(automatic_step_pause(self.campaign.config, 100, now), 288)
         SendReservation.objects.create(

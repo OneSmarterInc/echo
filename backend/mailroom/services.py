@@ -92,6 +92,8 @@ def schedule_next(enrollment):
 def launch(campaign: Campaign, user):
     config = campaign.config
     validate_config(config)
+    from .sender_identity import validate_from_addresses
+    validate_from_addresses(config, campaign.senders.all())
     senders = list(campaign.senders.filter(status='Ready'))
     if not senders or len(senders) != campaign.senders.count():
         raise ValidationError('All selected senders must pass SMTP and IMAP connection tests.')
@@ -108,7 +110,8 @@ def launch(campaign: Campaign, user):
         jobs.clear()
     for count, contact in enumerate(eligible_contacts(config, user), start=1):
         sender = senders[(count-1) % len(senders)]
-        enrollment = Enrollment(campaign=campaign, sender=sender, email=contact.email, name=contact.name, company=contact.company, attributes=contact.attributes)
+        from .sender_identity import from_address
+        enrollment = Enrollment(campaign=campaign, sender=sender, from_email=from_address(sender, config.get('fromEmails', {}).get(str(sender.pk), '')), email=contact.email, name=contact.name, company=contact.company, attributes=contact.attributes)
         first = values_for(contact)
         enrollments.append(enrollment)
         jobs.append(Outbound(enrollment=enrollment, step=0, message_id=f'<{uuid.uuid4()}@{sender.email.split("@")[1]}>',

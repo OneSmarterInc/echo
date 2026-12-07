@@ -31,6 +31,7 @@ def revise_campaign(campaign, config, name, user=None):
     campaign.config, campaign.name = config, name
     campaign.save(update_fields=['config', 'name'])
     from .audience import eligible_contacts
+    from .sender_identity import from_address
     senders = list(campaign.senders.order_by('pk'))
     existing_emails = set(campaign.enrollments.values_list('email', flat=True))
     additions = []
@@ -39,7 +40,7 @@ def revise_campaign(campaign, config, name, user=None):
         if contact.email in existing_emails:
             continue
         sender = senders[len(existing_emails) % len(senders)]
-        additions.append(Enrollment(campaign=campaign, sender=sender, email=contact.email,
+        additions.append(Enrollment(campaign=campaign, sender=sender, from_email=from_address(sender, config.get('fromEmails', {}).get(str(sender.pk), '')), email=contact.email,
             name=contact.name, company=contact.company, attributes=contact.attributes))
         added_ids.append(additions[-1].pk)
         existing_emails.add(contact.email)
@@ -66,6 +67,11 @@ def revise_campaign(campaign, config, name, user=None):
     for enrollment in enrollments.select_related('sender').prefetch_related('outbound').iterator(chunk_size=500):
         enrollment.campaign = campaign
         jobs = list(enrollment.outbound.all())
+        if not any(job.status in ['accepted', 'sending', 'uncertain'] for job in jobs):
+            address = from_address(enrollment.sender, config.get('fromEmails', {}).get(str(enrollment.sender_id), ''))
+            if enrollment.from_email != address:
+                enrollment.from_email = address
+                enrollment.save(update_fields=['from_email'])
         for job in jobs:
             if not job.is_reply and job.status in ['queued', 'preparing', 'prepared']:
                 job.status, job.error = 'cancelled', 'Removed by campaign edit.'

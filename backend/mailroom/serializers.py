@@ -150,6 +150,9 @@ class TimeBlockSerializer(serializers.Serializer):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    fromEmails = serializers.DictField(
+        child=serializers.EmailField(allow_blank=True), required=False
+    )
     autoSpacing = Boolean(required=False)
     stepDailyLimit = Integer(min_value=1, max_value=10000, required=False, allow_null=True)
     stepHourlyLimit = Integer(min_value=1, max_value=1000, required=False, allow_null=True)

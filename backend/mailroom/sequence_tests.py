@@ -25,6 +25,7 @@ class TestThrottle(UserRateThrottle):
 class TestRequest(serializers.Serializer):
     requestId = serializers.UUIDField()
     senderId = serializers.UUIDField()
+    fromEmail = serializers.EmailField(required=False, allow_blank=True)
     emails = serializers.ListField(child=serializers.EmailField(), min_length=1, max_length=5)
     steps = serializers.ListField(child=StepSerializer(), min_length=1, max_length=20)
 
@@ -74,7 +75,8 @@ def create_test(request):
     ]
     if not messages:
         raise ValidationError('Add at least one active email.')
-    payload = {'messages': messages}
+    from .sender_identity import from_address
+    payload = {'messages': messages, 'fromEmail': from_address(sender, values.get('fromEmail', ''))}
     with transaction.atomic():
         batch, created = CampaignTestBatch.objects.get_or_create(
             owner=request.user,
@@ -132,7 +134,7 @@ def send_test_message(identifier):
         step = item['step']
         fields = {'email': item['email'], 'first_name': '', 'last_name': '', 'name': ''}
         outbound = SimpleNamespace(
-            enrollment=SimpleNamespace(sender=batch.sender, email=item['email']),
+            enrollment=SimpleNamespace(sender=batch.sender, email=item['email'], from_email=batch.payload.get('fromEmail', '')),
             subject='[Test] ' + personalize(step['subject'], fields),
             body=personalize(step['body'], fields),
             html=render_html(step.get('html', ''), step.get('css', ''), fields, step)
@@ -154,7 +156,7 @@ def send_test_message(identifier):
         ):
             raise ValueError('Sender unavailable or permission removed.')
         submitting = True
-        refused = client.send_message(message)
+        refused = client.send_message(message, from_addr=batch.sender.email, to_addrs=[item['email']])
         if refused:
             raise ValueError('Provider refused the test recipient.')
         batch.cursor += 1

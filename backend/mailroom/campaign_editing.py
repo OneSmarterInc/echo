@@ -14,6 +14,8 @@ def revise_campaign(campaign, config, name, user=None):
         raise ValidationError('Pause the campaign before editing its sending plan.')
     if len(config['steps']) < len(campaign.config['steps']):
         raise ValidationError('Existing sequence steps cannot be removed after launch; their sending history must stay attached.')
+    if config['steps'][0].get('disabled'):
+        raise ValidationError('The first email cannot be removed.')
     # Workers reserve a mailbox before committing a submission. Wait for their
     # short reservation transactions, then refuse to edit any in-flight send.
     list(Sender.objects.select_for_update().filter(campaign=campaign).order_by('pk').values_list('pk', flat=True))
@@ -22,18 +24,24 @@ def revise_campaign(campaign, config, name, user=None):
     preparation = CampaignPreparation.objects.select_for_update().filter(campaign=campaign).first()
     if preparation and preparation.expires_at and preparation.expires_at > timezone.now():
         raise ValidationError('Email content is being prepared. Try saving again after preparation finishes.')
+    stored_config = type(campaign).objects.values_list('config', flat=True).get(pk=campaign.pk)
+    changed_keys = {key for key in stored_config.keys() | config.keys() if stored_config.get(key) != config.get(key)}
+    pacing_keys = {'autoSpacing', 'stepDailyLimit', 'stepHourlyLimit', 'minInterval', 'maxInterval', 'randomizeInterval'}
+    rebuild = not changed_keys or not changed_keys.issubset(pacing_keys)
     campaign.config, campaign.name = config, name
     campaign.save(update_fields=['config', 'name'])
     from .audience import eligible_contacts
     senders = list(campaign.senders.order_by('pk'))
     existing_emails = set(campaign.enrollments.values_list('email', flat=True))
     additions = []
+    added_ids = []
     for contact in eligible_contacts(config, user or campaign.owner):
         if contact.email in existing_emails:
             continue
         sender = senders[len(existing_emails) % len(senders)]
         additions.append(Enrollment(campaign=campaign, sender=sender, email=contact.email,
             name=contact.name, company=contact.company, attributes=contact.attributes))
+        added_ids.append(additions[-1].pk)
         existing_emails.add(contact.email)
         if len(additions) == 500:
             Enrollment.objects.bulk_create(additions, batch_size=500)
@@ -50,7 +58,12 @@ def revise_campaign(campaign, config, name, user=None):
         created.clear()
 
     import uuid
-    for enrollment in Enrollment.objects.filter(campaign=campaign).select_related('sender').prefetch_related('outbound').iterator(chunk_size=500):
+    enrollments = Enrollment.objects.filter(campaign=campaign)
+    if not rebuild:
+        if not added_ids:
+            return
+        enrollments = enrollments.filter(pk__in=added_ids)
+    for enrollment in enrollments.select_related('sender').prefetch_related('outbound').iterator(chunk_size=500):
         enrollment.campaign = campaign
         jobs = list(enrollment.outbound.all())
         for job in jobs:

@@ -21,7 +21,7 @@ class CampaignManagementTests(TestCase):
         response = self.client.post(f'/api/groups/{self.group.pk}/contacts/', {'email': 'added@example.com', 'name': 'Added'}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(Enrollment.objects.filter(campaign=self.campaign).count(), initial)
-        payload = {'patch': {'campaigns': [{'id': str(self.campaign.pk), 'status': 'Paused'}]}}
+        payload = {'patch': {'campaigns': [{'id': str(self.campaign.pk), 'status': 'Paused', 'groupIds': [str(self.group.pk)]}]}}
         for _ in range(2):
             response = self.client.post('/api/mutate/', payload, format='json')
             self.assertEqual(response.status_code, 200, response.content)

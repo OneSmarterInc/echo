@@ -61,7 +61,7 @@ class Command(BaseCommand):
                 with connection.cursor() as cursor:
                     cursor.execute('ANALYZE mailroom_outbound')
                 measurements = {}
-                for label, headers in [('default_state', {}), ('compact_header', {'HTTP_X_ECHO_COMPACT':'1'})]:
+                for label, headers in [('default_state', {}), ('compact_header', {'HTTP_X_ECHO_COMPACT':'1'}), ('workspace_projection', {'HTTP_X_ECHO_PROJECTION':'workspace'})]:
                     durations = []
                     for index in range(samples):
                         started = time.perf_counter()

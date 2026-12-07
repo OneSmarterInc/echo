@@ -1,3 +1,4 @@
+from .sequence_tests import dispatch_tests, send_test_message  # noqa: F401
 from itertools import chain
 import logging
 import re
@@ -66,6 +67,7 @@ def queued_candidates(
 
 @shared_task
 def dispatch():
+    dispatch_tests()
     from .models import OperationalHeartbeat
     OperationalHeartbeat.objects.update_or_create(name='sending-dispatch', defaults={'seen_at': timezone.now()})
     from .models import CampaignPreparation
@@ -94,7 +96,7 @@ def send_one(sender_id):
         now = timezone.now()
         from .scheduling import mailbox_available
         from .models import SendReservation
-        available, _ = mailbox_available(sender, now, spacing_only=True)
+        available = sender.next_send_at or now
         capacity = {}
         eligible_campaigns = [c.id for c in Campaign.objects.filter(
             status__in=['Running', 'Scheduled'], senders=sender
@@ -135,7 +137,7 @@ def send_one(sender_id):
         from .services import sending_pause
         reservation = None
         if not job.is_reply:
-            sender.next_send_at = timezone.now() + timedelta(seconds=max(sender.min_interval, sending_pause(job.enrollment.campaign.config)))
+            sender.next_send_at = timezone.now() + timedelta(seconds=(30 if job.enrollment.campaign.config.get('autoSpacing') else max(sender.min_interval, sending_pause(job.enrollment.campaign.config))))
             sender.save(update_fields=['next_send_at'])
             reservation = SendReservation.objects.create(sender=sender, campaign=job.enrollment.campaign, step=job.step, reserved_at=job.attempted_at)
     # Commit 'sending' before network I/O; all other workers respect the reservation.

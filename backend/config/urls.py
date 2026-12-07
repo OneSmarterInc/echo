@@ -1,7 +1,10 @@
 from django.urls import path
-from mailroom import mfa, dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
+from mailroom import sequence_tests, queue_api, mfa, dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
 
 urlpatterns = [
+    path("api/campaign-tests/", sequence_tests.create_test),
+    path("api/campaign-tests/<uuid:identifier>/", sequence_tests.test_status),
+    path("api/sending-queue/", queue_api.queue),
     path('api/campaigns/<uuid:identifier>/<str:action>/', maintenance_api.campaign_action),
     path('api/groups/<uuid:identifier>/contacts/', maintenance_api.add_group_contact),
     path("api/login/totp/", mfa.VerifyFactor.as_view()),

@@ -54,7 +54,7 @@ def dashboard(request):
 def groups(request):
     rows = Group.objects.all() if request.user.is_staff else Group.objects.filter(owner=request.user)
     search = request.query_params.get("search", "")[:200]
-    rows = rows.filter(Q(name__icontains=search) | Q(description__icontains=search)).annotate(contact_count=Count("contacts"))
+    rows = rows.filter(Q(name__icontains=search) | Q(description__icontains=search))
     order = request.query_params.get("sort", "name")
     if order.lstrip("-") not in {"name", "description", "contact_count"}:
         raise ValidationError("Choose a valid sort column.")
@@ -63,6 +63,11 @@ def groups(request):
     except ValueError:
         raise ValidationError("Choose a valid page.")
     total, size = rows.count(), 20
+    if order.lstrip("-") == "contact_count":
+        rows = rows.annotate(contact_count=Count("contacts"))
     page = min(page, max(0, (total - 1) // size))
     rows = rows.order_by(order, "id")[page * size:(page + 1) * size]
-    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "columns": g.columns, "contactCount": g.contact_count, "contacts": []} for g in rows], "page": page, "total": total, "size": size})
+    rows = list(rows)
+    from .models import Contact
+    counts = dict(Contact.objects.filter(group__in=rows).values('group_id').annotate(n=Count('id')).values_list('group_id', 'n'))
+    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "columns": g.columns, "contactCount": counts.get(g.pk, 0), "contacts": []} for g in rows], "page": page, "total": total, "size": size})

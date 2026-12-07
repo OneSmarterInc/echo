@@ -250,3 +250,20 @@ class Authenticator(models.Model):
     last_counter = models.BigIntegerField(default=-1)
     recovery_hashes = models.JSONField(default=list)
     version = models.PositiveIntegerField(default=1)
+
+
+class CampaignTestBatch(models.Model):
+    """Separate durable test ledger; never part of campaign quotas or analytics."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    sender = models.ForeignKey(Sender, on_delete=models.PROTECT)
+    request_id = models.UUIDField()
+    payload = models.JSONField()
+    cursor = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=16, default='queued')
+    error = models.CharField(max_length=200, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['owner', 'request_id'], name='unique_campaign_test_request')]

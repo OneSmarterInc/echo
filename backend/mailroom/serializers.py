@@ -95,6 +95,7 @@ class DesignSerializer(serializers.Serializer):
 
 
 class StepSerializer(DesignSerializer):
+    disabled = Boolean(required=False)
     subject = Text(max_length=998, allow_blank=True, trim_whitespace=False)
     body = Text(max_length=100000, allow_blank=True, trim_whitespace=False)
     delay = Integer(min_value=0, max_value=90, default=0)
@@ -108,6 +109,12 @@ class StepSerializer(DesignSerializer):
 
 
 def validate_sending_options(attrs):
+    if attrs.get('autoSpacing') and not attrs.get('stepDailyLimit'):
+        raise serializers.ValidationError(
+            {'stepDailyLimit': 'Enter a daily allowance for automatic spacing.'}
+        )
+    if attrs.get('steps') and attrs['steps'][0].get('disabled'):
+        raise serializers.ValidationError('The first email cannot be removed.')
     blocks = attrs.get('timeBlocks', [])
     if len(blocks) > 28:
         raise serializers.ValidationError({'timeBlocks': 'Use at most 28 windows.'})
@@ -128,7 +135,7 @@ def validate_sending_options(attrs):
     days = attrs.get('sendingDays')
     if days is not None and len(set(days)) != len(days):
         raise serializers.ValidationError({'sendingDays': 'Choose each day only once.'})
-    if attrs.get('randomizeInterval'):
+    if attrs.get('randomizeInterval') and not attrs.get('autoSpacing'):
         if 'intervalMax' not in attrs or attrs['intervalMax'] < attrs.get('interval', 90):
             raise serializers.ValidationError(
                 {'intervalMax': 'Maximum pause must be at least the minimum pause.'}
@@ -143,6 +150,7 @@ class TimeBlockSerializer(serializers.Serializer):
 
 
 class SendingOptionsSerializer(serializers.Serializer):
+    autoSpacing = Boolean(required=False)
     stepDailyLimit = Integer(min_value=1, max_value=10000, required=False, allow_null=True)
     stepHourlyLimit = Integer(min_value=1, max_value=1000, required=False, allow_null=True)
     timeBlocks = TimeBlockSerializer(many=True, required=False, allow_empty=True)

@@ -57,6 +57,8 @@ def next_slot(enrollment, jobs):
     from django.utils import timezone
     from .scheduling import followup_due
     for index, step in enumerate(enrollment.campaign.config['steps']):
+        if step.get('disabled'):
+            continue
         for occurrence in range(1, step.get('sendCount', 1) + 1):
             existing = by_slot.get((index, occurrence))
             if existing and existing.status == 'accepted':

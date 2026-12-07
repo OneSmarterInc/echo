@@ -93,6 +93,21 @@ def followup_due(config, anchor, days):
     return next_window(config, local.astimezone(dt_timezone.utc))
 
 
+
+def automatic_step_pause(config, daily, instant):
+    """Spread each step's allowance over today's configured sending windows."""
+    import math
+    local = instant.astimezone(ZoneInfo(config.get('timezone', 'UTC')))
+    blocks = time_blocks(config)
+    daily_blocks = [b for b in blocks if b['day'] == local.weekday()]
+    if not daily_blocks:
+        daily_blocks = [b for b in blocks if b['day'] == blocks[0]['day']]
+    def minutes(value):
+        hour, minute = map(int, value.split(':'))
+        return hour * 60 + minute
+    seconds = sum((minutes(b['end']) - minutes(b['start'])) * 60 for b in daily_blocks)
+    return max(30, math.ceil(seconds / max(1, daily)))
+
 def mailbox_available(sender, now, campaign=None, step=None, *, spacing_only=False):
     """Call under the sender lock when reserving; read-only for queue previews."""
     from .models import SendReservation
@@ -101,8 +116,8 @@ def mailbox_available(sender, now, campaign=None, step=None, *, spacing_only=Fal
         available, reason = sender.next_send_at, 'Spacing between emails'
     recent = SendReservation.objects.filter(sender=sender, reserved_at__gt=now-timedelta(hours=24))
     latest = recent.order_by('-reserved_at').values_list('reserved_at', flat=True).first()
-    if latest and latest + timedelta(seconds=sender.min_interval) > available:
-        available, reason = latest + timedelta(seconds=sender.min_interval), 'Spacing between emails'
+    if latest and latest + timedelta(seconds=30 if campaign is not None and campaign.config.get('autoSpacing') else sender.min_interval) > available:
+        available, reason = latest + timedelta(seconds=30 if campaign is not None and campaign.config.get('autoSpacing') else sender.min_interval), 'Spacing between emails'
     if spacing_only:
         return available, reason
     daily, hourly = sender.limit, sender.hourly_limit
@@ -113,6 +128,13 @@ def mailbox_available(sender, now, campaign=None, step=None, *, spacing_only=Fal
         recent = recent.filter(Q(campaign=campaign, step=step) | Q(campaign__isnull=True))
         daily = campaign.config.get('stepDailyLimit') or daily
         hourly = campaign.config.get('stepHourlyLimit') or hourly
+        if campaign.config.get('autoSpacing'):
+            import math
+            pause = automatic_step_pause(campaign.config, daily, now)
+            hourly = min(1000, max(1, math.ceil(3600 / pause)))
+            previous = recent.order_by('-reserved_at').values_list('reserved_at', flat=True).first()
+            if previous and previous + timedelta(seconds=pause) > available:
+                available, reason = previous + timedelta(seconds=pause), 'Automatic spacing for this email step'
     prefix = 'Campaign step: ' if campaign is not None else ''
     for duration, cap, label in [(timedelta(hours=24), daily, prefix + 'Rolling 24-hour limit'),
                                   (timedelta(hours=1), hourly, prefix + 'Hourly limit')]:
@@ -125,7 +147,7 @@ def mailbox_available(sender, now, campaign=None, step=None, *, spacing_only=Fal
 
 
 def queue_timing(job, cache):
-    if job.status != 'queued':
+    if job.status not in ['queued', 'prepared']:
         return {}
     sender, campaign = job.enrollment.sender, job.enrollment.campaign
     if sender.status != 'Ready':

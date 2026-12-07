@@ -70,3 +70,15 @@ Preview unsubscribe links use separately signed tokens and a read-only GET/POST 
 ## Automatic pacing summary correction
 
 Campaign details now use automatic spacing when autoSpacing is enabled, rather than displaying the retained manual interval. A 09:00–17:00 window with 100 emails per sender per step gives approximately 288 seconds. Custom windows with different daily durations show a range. Manual and randomized pacing remain unchanged when automatic spacing is disabled. Backend regression coverage confirms a stale 600-second manual value does not override automatic step pacing. No backend runtime, migration, or environment change is required for this display correction.
+
+## Faster paused-campaign saves and individual test sends
+
+Text/design edits update only pending jobs for affected steps, retaining their IDs and due dates; HTML rendering uses the existing background preparation worker. Renames and capacity-only changes avoid rewriting active jobs. New audience members are selected by SQL exclusion rather than materializing all existing addresses. Identity updates use bounded bulk writes, while already-started conversations retain their saved identities. Structural sequence or schedule edits still recalculate eligible jobs synchronously; this is not a claim that every possible edit is constant-time.
+
+An unchanged historical start time is accepted by audience preview only for an authorized existing campaign with enrollments. A newly selected past start remains invalid. Save buttons show a local busy state and prevent repeated submissions while saving.
+
+Test screen now includes Send first email only and a button for each active follow-up. Single tests retain original sequence labels, sender identity, suppression checks, safe unsubscribe previews, and stay outside campaign quotas/analytics. The dedicated /api/campaign-tests/single/ route prevents a frontend deployed ahead of the backend from accidentally sending all steps. Existing full-sequence behavior is unchanged. Backend must be deployed before using the new controls.
+
+Local synthetic PostgreSQL 17 check: a content edit for 1,257 recipients used 23 queries and took 0.787 seconds. This excludes HTTP/network latency and is not an AWS performance measurement. No new migrations or environment variables.
+
+Validation for campaign-save/individual-test update: 244 backend tests, 79 frontend unit tests, 17 existing browser tests plus the new mobile individual-send regression passed. Frontend build and lint passed. SMTP is mocked in these tests; no production recipients were contacted.

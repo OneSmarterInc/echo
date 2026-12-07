@@ -9,6 +9,7 @@ from django.utils import timezone
 
 
 class AudienceRequest(serializers.Serializer):
+    campaignId = serializers.UUIDField(required=False)
     groupIds = ids()
     senderIds = ids(required=False, default=list)
     excludeRecent = Boolean(default=False)
@@ -22,7 +23,18 @@ def preview_audience(request):
     serializer.is_valid(raise_exception=True)
     config = serializer.validated_data
     start = scheduled_start(config)
-    if start and start <= timezone.now():
+    unchanged_launched_start = False
+    if config.get('campaignId'):
+        from django.shortcuts import get_object_or_404
+        from .api import owned
+        from .models import Campaign
+        campaign = get_object_or_404(owned(Campaign.objects.all(), request.user), pk=config['campaignId'])
+        unchanged_launched_start = (
+            campaign.enrollments.exists()
+            and config['start'] == campaign.config.get('start', '')
+            and config['timezone'] == campaign.config.get('timezone', 'UTC')
+        )
+    if start and start <= timezone.now() and not unchanged_launched_start:
         raise ValidationError('Choose a future time in the selected time zone, or clear it to start now.')
     result = audience_summary(config, request.user)
     from .models import Group

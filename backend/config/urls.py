@@ -5,6 +5,7 @@ urlpatterns = [
     path("api/unsubscribe-preview/<str:token>/", sequence_tests.preview_unsubscribe),
     path("api/email/render/", email_render_api.preview),
     path("api/campaign-tests/", sequence_tests.create_test),
+    path("api/campaign-tests/single/", sequence_tests.create_test),
     path("api/campaign-tests/<uuid:identifier>/", sequence_tests.test_status),
     path("api/sending-queue/", queue_api.queue),
     path('api/campaigns/<uuid:identifier>/<str:action>/', maintenance_api.campaign_action),

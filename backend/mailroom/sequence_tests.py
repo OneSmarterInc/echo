@@ -25,6 +25,7 @@ class TestThrottle(UserRateThrottle):
 
 class TestRequest(serializers.Serializer):
     requestId = serializers.UUIDField()
+    stepIndex = serializers.IntegerField(min_value=0, required=False)
     senderId = serializers.UUIDField()
     fromEmail = serializers.EmailField(required=False, allow_blank=True)
     fromName = serializers.CharField(max_length=200, required=False, allow_blank=True)
@@ -69,11 +70,18 @@ def create_test(request):
     emails = list(dict.fromkeys(email.lower() for email in values['emails']))
     if Suppression.objects.filter(email__in=emails).exists():
         raise ValidationError('A test address is suppressed. Use another controlled inbox.')
+    selected_step = values.get('stepIndex')
+    if request.path.endswith('/single/') and selected_step is None:
+        raise ValidationError('Choose an active email to test.')
+    if selected_step is not None and (
+        selected_step >= len(values['steps']) or values['steps'][selected_step].get('disabled')
+    ):
+        raise ValidationError('Choose an active email to test.')
     messages = [
         {'email': email, 'step': step, 'label': 'First email' if i == 0 else f'Follow-up {i}'}
         for email in emails
         for i, step in enumerate(values['steps'])
-        if not step.get('disabled')
+        if not step.get('disabled') and (selected_step is None or i == selected_step)
     ]
     if not messages:
         raise ValidationError('Add at least one active email.')

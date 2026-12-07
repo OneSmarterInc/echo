@@ -9,7 +9,7 @@
 - Existing follow-ups can be removed. Their internal step positions and sent records remain immutable; unsent jobs are cancelled, and removed steps are skipped. Original sender identity for launched recipients remains protected. Completed sends are never rewritten or resent by an edit.
 - Campaign step 3 owns presets, daily allowances, and automatic pacing. New campaigns use automatic pacing; existing campaigns keep their previous behavior until enabled. Daily allowances remain per sender, per campaign, per step, on a rolling 24-hour basis. Example: 100 messages over 09:00–17:00 gives 288 seconds between messages of each step. Different steps/campaigns still share the physical mailbox and its short safety spacing. Custom-day windows use that day's combined window duration.
 - Step 4 tests sends each active step once to up to five comma-separated addresses through one selected ready mailbox. A separate durable database ledger keeps progress, errors, and uncertain submissions. A failed or uncertain item stops the batch. No automatic retry of ambiguous SMTP submissions. Test jobs are processed sequentially by periodic Celery dispatch; beat and worker must be running.
-- Preview sends use the original campaign subjects without a test prefix, sender signatures are included, missing personalization fields stay blank, tracking and opt-out enrollment links are omitted. Tests do not create campaign recipients, reservations, or analytics. SMTP providers still count real traffic under their own limits.
+- Preview sends use the original campaign subjects without a test prefix, sender signatures are included, missing personalization fields stay blank, image tracking is omitted. A small Unsubscribe link opens the same confirmation page in preview mode; its POST never changes preferences or creates a suppression. Tests do not create campaign recipients, reservations, or analytics. SMTP providers still count real traffic under their own limits.
 - Email preview expands toward the left and collapses back.
 
 ## Local performance evidence
@@ -60,3 +60,9 @@ sudo systemctl --no-pager status echo-api.service echo-worker.service echo-beat.
 ```
 
 If a command fails before health passes, keep maintenance enabled and inspect the error. Do not reset the database or rotate credentials. Verify one controlled sequence test after deployment; local tests use mocked SMTP and never send real messages.
+
+## Scheduling shortcut and unsubscribe preview
+
+The Start time field has a repeatable button that fills the current wall-clock date and time in the selected campaign time zone. It uses the device clock and handles daylight saving and date rollover.
+
+Preview unsubscribe links use separately signed tokens and a read-only GET/POST route. Real unsubscribe links continue to suppress the address across the portal, stop enrollments, and cancel queued/preparing/prepared jobs. Preview sends recheck suppression before SMTP submission. Already submitted messages cannot be recalled. No new migration or environment variable is required.

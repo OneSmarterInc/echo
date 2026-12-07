@@ -152,10 +152,11 @@ def build_message(outbound):
     if outbound.in_reply_to:
         msg['In-Reply-To'] = outbound.in_reply_to
         msg['References'] = outbound.in_reply_to
-    opt_out = None
+    opt_out = getattr(outbound, 'preview_unsubscribe_url', None)
     if not outbound.is_reply:
         from .opt_out import unsubscribe_url
         opt_out = unsubscribe_url(enrollment)
+    if opt_out:
         msg['List-Unsubscribe'] = f'<{opt_out}>'
         msg['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
     content_html = outbound.html

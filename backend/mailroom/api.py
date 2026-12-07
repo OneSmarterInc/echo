@@ -537,7 +537,7 @@ def unsubscribe(request, token):
         # Recipient opt-out overrides an older administrative/bounce block.
         Suppression.objects.update_or_create(email=enrollment.email, defaults={'reason': 'Unsubscribed'})
         Enrollment.objects.filter(email=enrollment.email).update(stopped=True)
-        Outbound.objects.filter(enrollment__email=enrollment.email, status='queued').update(status='cancelled')
+        Outbound.objects.filter(enrollment__email=enrollment.email, status__in=['queued', 'preparing', 'prepared']).update(status='cancelled')
     return HttpResponse(render_page(enrollment, complete=True), headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
 
 

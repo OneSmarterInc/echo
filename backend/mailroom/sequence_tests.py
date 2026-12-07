@@ -6,7 +6,8 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.decorators import api_view, throttle_classes
+from rest_framework.decorators import api_view, throttle_classes, permission_classes, authentication_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
@@ -132,6 +133,9 @@ def send_test_message(identifier):
     submitting = False
     try:
         item = batch.payload['messages'][batch.cursor]
+        if Suppression.objects.filter(email__iexact=item['email']).exists():
+            raise ValueError('Recipient unsubscribed or blocked.')
+        from .opt_out import preview_unsubscribe_url
         step = item['step']
         fields = {'email': item['email'], 'first_name': '', 'last_name': '', 'name': ''}
         outbound = SimpleNamespace(
@@ -143,6 +147,7 @@ def send_test_message(identifier):
             else '',
             message_id=f'<echo-test-{batch.pk}-{batch.cursor}@{batch.sender.email.split("@")[1]}>',
             is_reply=True,
+            preview_unsubscribe_url=preview_unsubscribe_url(batch, batch.cursor),
             read_receipt_requested=False,
             in_reply_to='',
             image_tracking=False,
@@ -156,6 +161,8 @@ def send_test_message(identifier):
             or not type(batch.owner).objects.filter(pk=batch.owner_id, is_active=True).exists()
         ):
             raise ValueError('Sender unavailable or permission removed.')
+        if Suppression.objects.filter(email__iexact=item['email']).exists():
+            raise ValueError('Recipient unsubscribed or blocked.')
         submitting = True
         refused = client.send_message(message, from_addr=batch.sender.email, to_addrs=[item['email']])
         if refused:
@@ -202,3 +209,24 @@ def dispatch_tests():
         .values_list('pk', flat=True)[:100]
     ):
         send_test_message.apply_async(args=[str(identifier)], expires=30)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+def preview_unsubscribe(request, token):
+    from django.core import signing
+    from django.http import HttpResponse
+    from .unsubscribe_page import render_page
+    try:
+        values = signing.loads(token, salt='echo.preview-unsubscribe')
+        batch = CampaignTestBatch.objects.select_related('sender').get(pk=values['batch'])
+        index = values['index']
+        if not isinstance(index, int) or index < 0:
+            raise ValueError()
+        item = batch.payload['messages'][index]
+    except (signing.BadSignature, CampaignTestBatch.DoesNotExist, KeyError, IndexError, TypeError, ValueError):
+        return HttpResponse('Link not found.', status=404)
+    # Deliberately no writes: test links must never create a real suppression.
+    enrollment = SimpleNamespace(email=item['email'], sender=batch.sender)
+    return HttpResponse(render_page(enrollment, complete=request.method == 'POST', preview=True), headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})

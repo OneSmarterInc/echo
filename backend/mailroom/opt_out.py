@@ -5,7 +5,7 @@ from django.conf import settings
 from rest_framework.exceptions import ValidationError
 
 
-def unsubscribe_url(enrollment):
+def public_origin():
     try:
         origin = settings.PUBLIC_URL.rstrip('/')
         parsed = urlsplit(origin)
@@ -22,4 +22,14 @@ def unsubscribe_url(enrollment):
             raise ValueError()
     except ValueError:
         raise ValidationError('Set PUBLIC_URL to the public HTTPS backend origin before sending campaign emails.') from None
-    return f'{origin}/api/unsubscribe/{enrollment.token}/'
+    return origin
+
+
+def unsubscribe_url(enrollment):
+    return f'{public_origin()}/api/unsubscribe/{enrollment.token}/'
+
+
+def preview_unsubscribe_url(batch, index):
+    from django.core import signing
+    token = signing.dumps({'batch': str(batch.pk), 'index': index}, salt='echo.preview-unsubscribe')
+    return f'{public_origin()}/api/unsubscribe-preview/{token}/'

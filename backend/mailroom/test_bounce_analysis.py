@@ -108,3 +108,84 @@ class BounceAnalysisTests(TestCase):
         self.assertEqual(result['total'], 1)
         self.assertEqual(result['items'][0]['email'], 'person29@example.com')
         self.assertEqual(self.client.get(url, {'sort':'credential'}).status_code, 400)
+
+
+    def report_bytes(self, job, recipient='recipient@example.com'):
+        report = EmailMessage()
+        report.set_type('multipart/report')
+        report['Message-ID'] = '<recovery@example.com>'
+        status = EmailMessage()
+        status.set_type('message/delivery-status')
+        block = EmailMessage()
+        block['Final-Recipient'] = 'rfc822; ' + recipient
+        block['Action'] = 'failed'
+        block['Status'] = '5.7.26'
+        block['Diagnostic-Code'] = 'smtp; 550 DKIM verification failed'
+        status.set_payload([block])
+        original = EmailMessage()
+        original.set_type('text/rfc822-headers')
+        original.set_payload('Message-ID: ' + job.message_id)
+        report.attach(status)
+        report.attach(original)
+        return report.as_bytes()
+
+    def test_recovery_preserves_send_state_and_requires_exact_match(self):
+        from unittest.mock import patch, MagicMock
+        from django.core.cache import cache
+        from .bounce_recovery import recover_report, recovery_key
+        from .bounces import matched_evidence, explain
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.save()
+        raw = self.report_bytes(job)
+        self.assertIsNone(matched_evidence(raw, '<different@example.com>', job.enrollment.email))
+        self.assertIsNone(matched_evidence(raw, job.message_id, 'other@example.com'))
+        client = MagicMock()
+        client.select.return_value = ('OK', [])
+        client.uid.side_effect = [('OK', [b'7']), ('OK', [b'7 (RFC822.SIZE 2048)']), ('OK', [(b'7', raw)])]
+        with patch('mailroom.bounce_recovery.imap', return_value=client):
+            recover_report(str(job.pk))
+        job.refresh_from_db()
+        self.assertEqual(job.bounce_category, 'authentication')
+        self.assertEqual(job.status, 'accepted')
+        self.assertIsNone(job.bounce_reported_at)
+        self.assertEqual(job.bounce_evidence['source'], 'Recovered from sender inbox')
+        self.assertEqual(cache.get(recovery_key(job.pk))['state'], 'complete')
+        self.assertEqual(explain(job.bounce_evidence, job.bounce_category)['smtpCode'], '550')
+        client.select.assert_called_once_with('INBOX', readonly=True)
+        self.assertEqual(client.uid.call_args.args[-1], '(BODY.PEEK[])')
+        self.assertFalse(Suppression.objects.exists())
+
+    def test_recovery_not_found_and_access_control(self):
+        from unittest.mock import patch, MagicMock
+        from django.core.cache import cache
+        from .bounce_recovery import recover_report, recovery_key
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.save()
+        client = MagicMock()
+        client.select.return_value = ('OK', [])
+        client.uid.return_value = ('OK', [b''])
+        with patch('mailroom.bounce_recovery.imap', return_value=client):
+            recover_report(str(job.pk))
+        self.assertEqual(cache.get(recovery_key(job.pk))['state'], 'not_found')
+        job.refresh_from_db()
+        self.assertEqual(job.bounce_evidence, {})
+        url = f'/api/campaigns/{self.campaign.pk}/bounces/{job.pk}/recover/'
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 404)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_recovery_request_deduplicates_tasks(self):
+        from unittest.mock import patch
+        from django.core.cache import cache
+        from .bounce_recovery import recovery_key
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.save()
+        cache.delete(recovery_key(job.pk) + ':lock')
+        url = f'/api/campaigns/{self.campaign.pk}/bounces/{job.pk}/recover/'
+        with patch('mailroom.bounce_recovery.recover_report.delay') as task:
+            self.assertEqual(self.client.post(url, {}, format='json').status_code, 202)
+            self.assertEqual(self.client.post(url, {}, format='json').status_code, 202)
+            task.assert_called_once_with(str(job.pk))

@@ -1,3 +1,4 @@
+from .bounce_recovery import recover_report  # noqa: F401
 from .sequence_tests import dispatch_tests, send_test_message  # noqa: F401
 from itertools import chain
 import logging

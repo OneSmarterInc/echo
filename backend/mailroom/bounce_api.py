@@ -8,7 +8,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from .models import Outbound, Audit
 from .read_api import campaign_query
-from .bounces import CATEGORIES
+from .bounces import CATEGORIES, explain
 
 SORTS = {'email': 'enrollment__email', 'sender': 'enrollment__sender__email',
          'step': 'step', 'category': 'bounce_category', 'reported': 'bounce_reported_at',
@@ -56,6 +56,7 @@ def analysis(request, identifier):
                       'messageId': job.message_id, 'sent': job.sent_at, 'reported': job.bounce_reported_at,
                       'reviewed': job.bounce_reviewed_at, 'category': job.bounce_category,
                       'label': label, 'guidance': guidance, 'evidence': job.bounce_evidence,
+                      'analysis': explain(job.bounce_evidence, job.bounce_category),
                       'delivery': job.delivery, 'stopped': job.enrollment.stopped})
     return Response({'items': items, 'page': page, 'size': size, 'total': total, 'summary': summary})
 
@@ -69,3 +70,21 @@ def review(request, identifier, job_id):
             job.save(update_fields=['bounce_reviewed_at'])
             Audit.objects.create(actor=request.user, action='Reviewed bounce evidence', target_kind='outbound', target_id=str(job.pk))
     return Response({'reviewed': job.bounce_reviewed_at})
+
+
+@api_view(['GET', 'POST'])
+def recover(request, identifier, job_id):
+    from django.core.cache import cache
+    from .bounce_recovery import recover_report, recovery_key
+    job = get_object_or_404(scoped(request, identifier), pk=job_id)
+    key = recovery_key(job.pk)
+    if request.method == 'GET':
+        return Response(cache.get(key) or {'state': 'expired', 'message': 'Recovery status expired. You can try again.'})
+    if cache.add(key + ':lock', True, timeout=180):
+        cache.set(key, {'state': 'queued', 'message': 'Searching the sender inbox for this report…'}, timeout=600)
+        try:
+            recover_report.delay(str(job.pk))
+        except Exception:
+            cache.delete(key + ':lock')
+            cache.set(key, {'state': 'error', 'message': 'Recovery could not start. Check the background worker and try again.'}, timeout=600)
+    return Response(cache.get(key) or {'state': 'queued', 'message': 'Recovery is already running.'}, status=202)

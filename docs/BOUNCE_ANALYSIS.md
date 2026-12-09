@@ -5,7 +5,7 @@ Search and category filters apply before pagination. Each report exposes its
 message ID, recipient, sender, step, reported status and diagnostic when retained.
 
 New matched delivery-status reports retain bounded plain-text evidence. Historical
-bounce flags have no recoverable diagnostic; the UI explicitly shows this gap.
+bounce flags initially have no retained diagnostic. Recover report searches the sender INBOX for the original message ID and requires a matching final recipient. It inspects at most 20 matching messages, up to 5 MB each, without changing the sync cursor or marking mail read. Archived or deleted reports require a provider trace.
 Classification is guidance based on reported status and text, not independent
 proof of authentication failure or inbox placement. Submission failures remain
 separate in Sending Queue.
@@ -24,3 +24,5 @@ Deployment: backend migration 0018_bounce_evidence must run before restarting AP
 and workers. Deploy backend before the frontend because new tables send the
 X-Echo-Queries header; its CORS allowlist is included. No SMTP or DNS changes are
 required. Existing campaign statuses and opt-outs are preserved.
+
+Recovery runs on the Celery worker; restart API and worker for this update. No additional migration beyond 0018 is required. Recovery time is recorded separately from the original report receipt time, which remains unknown for older flags.

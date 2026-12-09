@@ -3,6 +3,7 @@ from mailroom import bounce_api, email_render_api, sequence_tests, queue_api, mf
 
 urlpatterns = [
     path('api/campaigns/<uuid:identifier>/bounces/<uuid:job_id>/recover/', bounce_api.recover),
+    path('api/campaigns/<uuid:identifier>/bounces/recover-all/', bounce_api.recover_all),
     path('api/campaigns/<uuid:identifier>/bounces/', bounce_api.analysis),
     path('api/campaigns/<uuid:identifier>/bounces/<uuid:job_id>/review/', bounce_api.review),
     path("api/unsubscribe-preview/<str:token>/", sequence_tests.preview_unsubscribe),

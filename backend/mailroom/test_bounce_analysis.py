@@ -188,4 +188,50 @@ class BounceAnalysisTests(TestCase):
         with patch('mailroom.bounce_recovery.recover_report.delay') as task:
             self.assertEqual(self.client.post(url, {}, format='json').status_code, 202)
             self.assertEqual(self.client.post(url, {}, format='json').status_code, 202)
+            task.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.recovery_state, 'pending')
+
+
+    def test_transport_rule_explanation_is_specific_and_bounded(self):
+        from .bounces import explain
+        value = explain({'status': '5.7.1', 'diagnostic': 'smtp;550 5.7.1 TRANSPORT.RULES.RejectMessage; rejected by organization policy'}, 'policy')
+        self.assertEqual(value['title'], 'Rejected by an organization mail-flow rule')
+        self.assertIn('SPF/DKIM', ' '.join(value['unknown']))
+        self.assertIn('trace', ' '.join(value['nextSteps']))
+
+    def test_bulk_is_scoped_and_does_not_change_sending(self):
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.recovery_state = 'not_found'
+        job.save()
+        url = f'/api/campaigns/{self.campaign.pk}/bounces/recover-all/'
+        response = self.client.post(url, {}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['requested'], 1)
+        job.refresh_from_db()
+        self.assertEqual(job.recovery_state, 'pending')
+        self.assertEqual(job.status, 'accepted')
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 404)
+
+    def test_automatic_dispatch_queues_old_missing_report_once(self):
+        from unittest.mock import patch
+        from .bounce_recovery import dispatch_recoveries
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.save()
+        with patch('mailroom.bounce_recovery.recover_report.delay') as task:
+            with self.captureOnCommitCallbacks(execute=True):
+                dispatch_recoveries()
+            with self.captureOnCommitCallbacks(execute=True):
+                dispatch_recoveries()
             task.assert_called_once_with(str(job.pk))
+        job.refresh_from_db()
+        self.assertEqual(job.recovery_state, 'queued')
+        job.recovery_state = 'not_found'
+        job.save()
+        with patch('mailroom.bounce_recovery.recover_report.delay') as task:
+            with self.captureOnCommitCallbacks(execute=True):
+                dispatch_recoveries()
+            task.assert_not_called()

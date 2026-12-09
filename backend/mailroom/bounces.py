@@ -79,7 +79,38 @@ def explain(evidence, category):
         'routing': 'The message could not be routed to the recipient domain or mail server.',
         'unknown': 'There is not enough retained evidence to determine the cause of this specific bounce.',
     }
-    return {'severity': severity, 'meaning': meanings.get(category, meanings['unknown']),
+    detail = detailed_explanation(evidence, category)
+    return {**detail, 'severity': severity, 'meaning': ('An Exchange mail-flow rule rejected this message. The rule owner and trigger require a provider trace.' if 'transport.rules.rejectmessage' in evidence.get('diagnostic', '').lower() else meanings.get(category, meanings['unknown'])),
             'basis': 'Provider status and diagnostic' if evidence.get('diagnostic') or code else 'Bounce flag only',
             'smtpCode': (re.search(r'\b[245]\d{2}\b', evidence.get('diagnostic', '')) or [''])[0],
             'canDiagnose': bool(evidence.get('diagnostic') or code)}
+
+
+def detailed_explanation(evidence, category):
+    diagnostic = evidence.get('diagnostic', '')
+    transport_rule = 'transport.rules.rejectmessage' in diagnostic.lower()
+    if transport_rule:
+        return {
+            'title': 'Rejected by an organization mail-flow rule',
+            'confirmed': ['The report identifies an Exchange transport rule that rejected this message.', 'The response is a policy rejection, not proof that the recipient address is invalid.'],
+            'unknown': ['The exact rule and condition that triggered it are not included.', 'This diagnostic alone does not establish SPF/DKIM failure, spam classification, or which organization owns the rule.'],
+            'nextSteps': ['Keep this recipient held; repeating the same send is not a confirmed fix.', 'Ask your sending provider to trace the original message ID and identify the rejecting system.', 'If the recipient organization owns the rule, its mail administrator must review the rejection.'],
+            'fixability': 'Requires investigation by the administrator of the rejecting mail system. Echo cannot change that policy.',
+        }
+    actions = {
+        'recipient': ['Verify the exact address with the recipient through another channel.', 'Correct a confirmed typo or remove an invalid address; do not retry unchanged.'],
+        'mailbox_full': ['Ask the recipient to free mailbox space or provide another address.', 'Confirm the mailbox can receive mail before arranging a new send.'],
+        'authentication': ['Ask the sending provider to inspect authentication results for this exact message.', 'Fix the specific signing or alignment issue identified by the provider, then verify a controlled test.'],
+        'policy': ['Ask the provider to identify the rejecting server and policy using the message ID.', 'Review the identified restriction with the responsible mail administrator before retrying.'],
+        'temporary': ['Check whether the provider is already retrying this message.', 'Resolve the reported transient condition before scheduling another send to avoid duplicates.'],
+        'routing': ['Verify the recipient domain spelling and its mail routing with the recipient or provider.', 'Correct the confirmed routing problem before retrying.'],
+        'unknown': ['Recover the original report from the sender inbox.', 'If recovery finds no usable report, request a provider delivery trace with the original message ID.'],
+    }
+    has_evidence = bool(evidence.get('status') or diagnostic)
+    return {
+        'title': CATEGORIES.get(category, CATEGORIES['unknown'])[0],
+        'confirmed': [f"Reported enhanced status: {evidence.get('status') or 'not supplied'}.", 'The original provider diagnostic is shown below.'] if has_evidence else ['Only a bounce flag is retained for this email.'],
+        'unknown': ['The report does not reveal every server-side check or internal rule. Do not infer additional failures from this category.'] if has_evidence else ['The cause, rejecting system and failure type are not yet known.'],
+        'nextSteps': actions.get(category, actions['unknown']),
+        'fixability': 'Requires a confirmed correction outside Echo; review does not resend mail or remove recipient holds.',
+    }

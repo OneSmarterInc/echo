@@ -312,6 +312,8 @@ def consume_message(sender, raw):
 
 @shared_task
 def sync_all():
+    from .bounce_recovery import dispatch_recoveries
+    dispatch_recoveries()
     from .models import OperationalHeartbeat
     OperationalHeartbeat.objects.update_or_create(name='mailbox-dispatch', defaults={'seen_at': timezone.now()})
     for sender_id in Sender.objects.filter(status='Ready').values_list('id', flat=True).iterator():

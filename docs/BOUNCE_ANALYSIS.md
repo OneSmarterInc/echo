@@ -26,3 +26,8 @@ X-Echo-Queries header; its CORS allowlist is included. No SMTP or DNS changes ar
 required. Existing campaign statuses and opt-outs are preserved.
 
 Recovery runs on the Celery worker; restart API and worker for this update. No additional migration beyond 0018 is required. Recovery time is recorded separately from the original report receipt time, which remains unknown for older flags.
+
+
+Update: migration 0019_bounce_recovery adds a durable recovery queue. The mailbox dispatcher automatically queues missing bounce diagnostics (including older flags), at most one active recovery per sender and ten sender dispatches per minute. Failed/not-found attempts stop until manually retried with Recover all or Recover report. Lost worker tasks surface a timeout after five minutes instead of retrying indefinitely. API and worker must both be updated and beat must run. No SMTP sends are performed by recovery.
+
+Each investigation includes confirmed evidence, limits, cause-specific next steps and a copyable provider trace request. Exchange TRANSPORT.RULES.RejectMessage has a specific organization-rule explanation rather than a generic spam diagnosis. Recover all applies to the entire campaign, independent of table search and pagination.

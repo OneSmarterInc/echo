@@ -55,9 +55,9 @@ def analysis(request, identifier):
                       'senderId': str(job.enrollment.sender_id), 'subject': job.subject, 'step': job.step,
                       'messageId': job.message_id, 'sent': job.sent_at, 'reported': job.bounce_reported_at,
                       'reviewed': job.bounce_reviewed_at, 'category': job.bounce_category,
-                      'label': label, 'guidance': guidance, 'evidence': job.bounce_evidence,
+                      'label': explain(job.bounce_evidence, job.bounce_category)['title'], 'guidance': guidance, 'evidence': job.bounce_evidence,
                       'analysis': explain(job.bounce_evidence, job.bounce_category),
-                      'supportRequest': f"Please trace the message from {job.enrollment.sender.email} to {job.enrollment.email}, sent {job.sent_at}. Message-ID: {job.message_id}. Reported response: {job.bounce_evidence.get('diagnostic', 'Not retained')}. Please identify the rejecting system and the specific cause or rule, if available.",
+                      'supportRequest': f"Please trace the message from {job.enrollment.sender.email} to {job.enrollment.email}, sent {job.sent_at}. Message-ID: {job.message_id}. Reported response: {job.bounce_evidence.get('diagnostic') or job.bounce_evidence.get('status') or 'Not retained'}. Please identify the rejecting system and the specific cause or rule, if available.",
                       'delivery': job.delivery, 'stopped': job.enrollment.stopped})
     return Response({'items': items, 'page': page, 'size': size, 'total': total, 'summary': summary})
 

@@ -235,3 +235,85 @@ class BounceAnalysisTests(TestCase):
             with self.captureOnCommitCallbacks(execute=True):
                 dispatch_recoveries()
             task.assert_not_called()
+
+
+    def test_missing_diagnostic_uses_report_body_not_returned_original(self):
+        from email import policy
+        from email.parser import BytesParser
+        from .bounces import matched_evidence, explain
+        job = self.job()
+        report = BytesParser(policy=policy.default).parsebytes(self.report_bytes(job))
+        block = next(p for p in report.walk() if p.get_content_type() == 'message/delivery-status').get_payload()[0]
+        del block['Diagnostic-Code']
+        block.replace_header('Status', '5.0.0')
+        prose = EmailMessage()
+        prose.set_content('Delivery failed.\n550 user unknown\nOriginal message follows\nDKIM failed in quoted marketing text')
+        report.attach(prose)
+        evidence = matched_evidence(report.as_bytes(), job.message_id, job.enrollment.email)
+        self.assertEqual(evidence['diagnostic'], '550 user unknown')
+        self.assertEqual(evidence['diagnosticSource'], 'report_body')
+        self.assertNotIn('marketing', evidence['reportBody'])
+        self.assertEqual(classify(evidence['status'], evidence['diagnostic']), 'recipient')
+        self.assertIn('email body', explain(evidence, 'recipient')['basis'])
+
+    def test_generic_status_does_not_claim_diagnostic_or_specific_cause(self):
+        from .bounces import explain
+        value = explain({'status': '5.0.0', 'diagnostic': '', 'bodyChecked': True}, 'unknown')
+        self.assertEqual(value['title'], 'Permanent failure — reason not supplied')
+        self.assertEqual(value['basis'], 'Provider status only')
+        self.assertFalse(value['canDiagnose'])
+        self.assertNotIn('diagnostic is shown below', ' '.join(value['confirmed']))
+
+    def test_body_ignores_attached_original_and_multi_recipient_report(self):
+        from .bounces import report_body_reason
+        report = EmailMessage()
+        report.set_type('multipart/report')
+        original = EmailMessage()
+        original.set_type('message/rfc822')
+        inner = EmailMessage()
+        inner.set_content('550 DKIM failed')
+        original.set_payload([inner])
+        report.attach(original)
+        self.assertEqual(report_body_reason(report), ('', ''))
+        prose = EmailMessage()
+        prose.set_content('550 user unknown')
+        report.attach(prose)
+        status = EmailMessage()
+        status.set_type('message/delivery-status')
+        blocks = []
+        for email in ['a@example.com', 'b@example.com']:
+            block = EmailMessage()
+            block['Final-Recipient'] = 'rfc822; ' + email
+            blocks.append(block)
+        status.set_payload(blocks)
+        report.attach(status)
+        self.assertEqual(report_body_reason(report), ('', ''))
+
+
+    def test_html_body_fallback_and_one_time_upgrade(self):
+        from unittest.mock import patch
+        from .bounces import report_body_reason
+        from .bounce_recovery import dispatch_recoveries
+        report = EmailMessage()
+        report.set_content('<p>550 mailbox full</p><blockquote>550 DKIM failed</blockquote><script>550 user unknown</script>', subtype='html')
+        reason, body = report_body_reason(report)
+        self.assertIn('550 mailbox full', reason)
+        self.assertNotIn('DKIM', body)
+        self.assertNotIn('user unknown', body)
+        job = self.job()
+        job.delivery = 'bounce_reported'
+        job.recovery_state = 'complete'
+        job.bounce_evidence = {'status': '5.0.0', 'diagnostic': ''}
+        job.save()
+        with patch('mailroom.bounce_recovery.recover_report.delay') as task:
+            with self.captureOnCommitCallbacks(execute=True):
+                dispatch_recoveries()
+            task.assert_called_once_with(str(job.pk))
+        job.refresh_from_db()
+        job.recovery_state = 'complete'
+        job.bounce_evidence['bodyChecked'] = True
+        job.save()
+        with patch('mailroom.bounce_recovery.recover_report.delay') as task:
+            with self.captureOnCommitCallbacks(execute=True):
+                dispatch_recoveries()
+            task.assert_not_called()

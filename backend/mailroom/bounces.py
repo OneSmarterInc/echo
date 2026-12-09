@@ -30,12 +30,68 @@ def classify(status, diagnostic):
     return 'unknown'
 
 
+def report_body_reason(message):
+    """Read report prose only, excluding returned originals, attachments and quotes."""
+    from .transport import plain_from_html
+    texts = []
+    def visit(part):
+        if part.get_content_type() in {'message/rfc822', 'text/rfc822-headers', 'message/delivery-status'} or part.get_content_disposition() == 'attachment':
+            return
+        if part.is_multipart():
+            for child in part.iter_parts():
+                visit(child)
+        elif part.get_content_type() in {'text/plain', 'text/html'}:
+            try:
+                value = part.get_content()
+                if not isinstance(value, str):
+                    return
+                if part.get_content_type() == 'text/html':
+                    from lxml import html
+                    tree = html.fromstring(value[:50000])
+                    for node in tree.xpath('//script|//style|//blockquote'):
+                        node.drop_tree()
+                    value = plain_from_html(html.tostring(tree, encoding='unicode'))
+                texts.append(value[:20000])
+            except (ValueError, TypeError, LookupError, UnicodeError):
+                return
+    visit(message)
+    # A shared prose section can describe a different failed recipient.
+    recipients = set()
+    for part in message.walk():
+        if part.get_content_type() == 'message/delivery-status':
+            for block in part.get_payload():
+                if block.get('Final-Recipient'):
+                    recipients.add(str(block['Final-Recipient']).lower())
+    if len(recipients) > 1:
+        return '', ''
+    excerpt = []
+    for text in texts:
+        for line in text.splitlines():
+            if re.search(r'original message|original headers|forwarded message|returned message|^from:|^subject:', line, re.I):
+                break
+            if line.lstrip().startswith('>'):
+                continue
+            excerpt.append(line.strip())
+    body = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', '\n'.join(excerpt))[:4000].strip()
+    reason = []
+    for line in body.splitlines():
+        if re.search(r'\b[45]\d{2}\b|\b[45]\.\d{1,3}\.\d{1,3}\b|user unknown|no such user|mailbox (?:full|does not exist)|quota exceeded|rejected by|blocked by|domain not found|authentication failed|dkim failed|spf failed|dmarc fail', line, re.I):
+            if line not in reason:
+                reason.append(line)
+    return '\n'.join(reason)[:2000], body
+
+
 def evidence_from(block, message):
     def bounded(value, limit=2000):
         return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(value))[:limit]
+    diagnostic = bounded(block.get('Diagnostic-Code', ''))
+    fallback, body = report_body_reason(message) if not diagnostic else ('', '')
     return {
+        'bodyChecked': True,
+        'reportBody': body,
+        'diagnosticSource': 'structured' if diagnostic else ('report_body' if fallback else 'none'),
         'status': bounded(block.get('Status', ''), 80),
-        'diagnostic': bounded(block.get('Diagnostic-Code', '')),
+        'diagnostic': diagnostic or fallback,
         'remoteMta': bounded(block.get('Remote-MTA', ''), 255),
         'reportMessageId': bounded(message.get('Message-ID', ''), 255),
         'action': bounded(block.get('Action', ''), 40),
@@ -81,9 +137,9 @@ def explain(evidence, category):
     }
     detail = detailed_explanation(evidence, category)
     return {**detail, 'severity': severity, 'meaning': ('An Exchange mail-flow rule rejected this message. The rule owner and trigger require a provider trace.' if 'transport.rules.rejectmessage' in evidence.get('diagnostic', '').lower() else meanings.get(category, meanings['unknown'])),
-            'basis': 'Provider status and diagnostic' if evidence.get('diagnostic') or code else 'Bounce flag only',
+            'basis': ('Bounce email body (not a structured diagnostic)' if evidence.get('diagnosticSource') == 'report_body' else 'Provider status and diagnostic') if evidence.get('diagnostic') else ('Provider status only' if code else 'Bounce flag only'),
             'smtpCode': (re.search(r'\b[245]\d{2}\b', evidence.get('diagnostic', '')) or [''])[0],
-            'canDiagnose': bool(evidence.get('diagnostic') or code)}
+            'canDiagnose': bool(evidence.get('diagnostic') or category != 'unknown')}
 
 
 def detailed_explanation(evidence, category):
@@ -108,9 +164,9 @@ def detailed_explanation(evidence, category):
     }
     has_evidence = bool(evidence.get('status') or diagnostic)
     return {
-        'title': CATEGORIES.get(category, CATEGORIES['unknown'])[0],
-        'confirmed': [f"Reported enhanced status: {evidence.get('status') or 'not supplied'}.", 'The original provider diagnostic is shown below.'] if has_evidence else ['Only a bounce flag is retained for this email.'],
+        'title': ('Permanent failure — reason not supplied' if category == 'unknown' and evidence.get('status', '').startswith('5.') else CATEGORIES.get(category, CATEGORIES['unknown'])[0]),
+        'confirmed': [f"Reported enhanced status: {evidence.get('status') or 'not supplied'}.", ('The bounce email body excerpt is shown below.' if evidence.get('diagnosticSource') == 'report_body' else 'The provider diagnostic is shown below.') if diagnostic else 'The report supplies no specific diagnostic reason.'] if has_evidence else ['Only a bounce flag is retained for this email.'],
         'unknown': ['The report does not reveal every server-side check or internal rule. Do not infer additional failures from this category.'] if has_evidence else ['The cause, rejecting system and failure type are not yet known.'],
-        'nextSteps': actions.get(category, actions['unknown']),
+        'nextSteps': (['The report was recovered but gives no specific reason. Request a provider trace using the original message ID and reported status.'] if category == 'unknown' and evidence.get('bodyChecked') and not diagnostic else actions.get(category, actions['unknown'])),
         'fixability': 'Requires a confirmed correction outside Echo; review does not resend mail or remove recipient holds.',
     }

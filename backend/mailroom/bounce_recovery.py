@@ -94,6 +94,8 @@ def dispatch_recoveries():
     # A killed task is surfaced for manual retry instead of looping indefinitely.
     Outbound.objects.filter(recovery_state__in=['queued', 'running'], recovery_started_at__lt=stale).update(
         recovery_state='error', recovery_message='Recovery timed out. Use Recover all to retry unresolved reports.')
+    # One automatic upgrade pass for previously recovered status-only reports.
+    missing_reports(Outbound.objects.filter(recovery_state='complete', bounce_evidence__bodyChecked__isnull=True)).update(recovery_state='pending')
     candidates = missing_reports(Outbound.objects.filter(
         status='accepted', delivery__in=['bounce_reported', 'bounced'],
         recovery_state__in=['idle', 'pending']))

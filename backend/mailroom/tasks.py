@@ -278,7 +278,13 @@ def consume_message(sender, raw):
                 if action == 'delivered':
                     jobs.filter(delivery='unconfirmed').update(delivery='reported')
                 elif action == 'failed':
-                    jobs.filter(delivery__in=['unconfirmed', 'reported']).update(delivery='bounce_reported')
+                    from .bounces import evidence_from, classify
+                    evidence = evidence_from(block, message)
+                    jobs.filter(delivery__in=['unconfirmed', 'reported']).update(
+                        delivery='bounce_reported', bounce_evidence=evidence,
+                        bounce_category=classify(evidence['status'], evidence['diagnostic']),
+                        bounce_reported_at=timezone.now(),
+                    )
                     # Hold only this correlated conversation pending review; an
                     # unauthenticated report must never create a global block.
                     enrollment_ids = list(jobs.filter(delivery='bounce_reported').values_list('enrollment_id', flat=True))

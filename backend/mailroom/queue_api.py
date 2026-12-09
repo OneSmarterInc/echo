@@ -14,6 +14,7 @@ SORTS = {
     'sender': 'enrollment__sender__email',
     'status': 'status',
     'due': 'due_at',
+    'error': 'error',
 }
 STATUSES = {
     'queued',

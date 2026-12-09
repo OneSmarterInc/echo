@@ -126,6 +126,10 @@ class Enrollment(models.Model):
 
 
 class Outbound(models.Model):
+    bounce_evidence = models.JSONField(default=dict, blank=True)
+    bounce_category = models.CharField(max_length=30, default="unknown", db_index=True)
+    bounce_reported_at = models.DateTimeField(null=True, blank=True)
+    bounce_reviewed_at = models.DateTimeField(null=True, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     enrollment = models.ForeignKey(Enrollment, related_name='outbound', on_delete=models.PROTECT)
     step = models.IntegerField(default=0)

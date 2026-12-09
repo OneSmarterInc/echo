@@ -28,7 +28,7 @@ CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.getenv('CSRF_TRUSTED_ORI
 from corsheaders.defaults import default_headers
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = (*default_headers, 'x-echo-compact', 'x-echo-pages', 'x-echo-projection')
+CORS_ALLOW_HEADERS = (*default_headers, 'x-echo-compact', 'x-echo-pages', 'x-echo-projection', 'x-echo-queries')
 CORS_ALLOW_METHODS = ('GET', 'POST', 'OPTIONS')
 CORS_URLS_REGEX = r'^/api/'
 INSTALLED_APPS = ['django.contrib.auth', 'django.contrib.contenttypes',

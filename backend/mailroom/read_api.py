@@ -3,7 +3,7 @@ import csv
 import io
 import json
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Exists, OuterRef, Q, Max, Prefetch
+from django.db.models import Count, Exists, OuterRef, Q, Max, Prefetch, Case, When, Value, CharField
 from django.db.models.functions import ExtractHour
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
@@ -89,6 +89,8 @@ def compact_state(request, pages=None):
     }
     if workspace:
         queries['queue'] = Outbound.objects.none()
+    from .table_queries import apply_queries
+    apply_queries(request, queries)
     rows, pagination = {}, {}
     for field, query in queries.items():
         rows[field], pagination[field] = page_of(query, pages.get(field, 0))
@@ -98,6 +100,9 @@ def compact_state(request, pages=None):
     selection['accounts'] = list(set(selection['accounts'] + [str(user.pk)]))
     selection['suppression'] = [item.email for item in rows['suppression']]
     state = snapshot(user, selection)
+    for collection in ['senders', 'accounts', 'suppression']:
+        positions = {str(item.email if collection == 'suppression' else item.pk): i for i, item in enumerate(rows[collection])}
+        state[collection].sort(key=lambda item: positions.get(str(item.get('email' if collection == 'suppression' else 'id')), len(positions)))
     state['pagination'] = pagination
     state['groups'] = [{'id': str(g.id), 'name': g.name, 'description': g.description, 'columns': g.columns, 'revision': g.revision,
                         'contacts': [], 'contactCount': g.contact_count} for g in rows['groups']]
@@ -181,6 +186,15 @@ def contacts_page(request, kind, identifier):
     if kind == 'campaigns':
         query = query.annotate(replied=Exists(Incoming.objects.filter(enrollment=OuterRef('pk')))).prefetch_related(
             Prefetch('outbound', queryset=Outbound.objects.filter(is_reply=False).only('id', 'enrollment_id', 'step', 'occurrence', 'status', 'delivery', 'sent_at', 'error', 'read_receipt_at', 'first_image_load_at', 'image_tracking').order_by('step', 'occurrence')))
+    sort = request.query_params.get('sort', '1')
+    fields = {'0': 'name', '1': 'email', '2': 'company', '3': 'contact_status'}
+    query = query.annotate(contact_status=Case(When(blocked=True, then=Value('Suppressed')), default=Value('Available'), output_field=CharField()))
+    if kind == 'campaigns':
+        fields['4'] = 'delivery_status'
+        query = query.annotate(contact_status=Case(When(blocked=True, then=Value('Suppressed')), When(replied=True, then=Value('Replied')), When(stopped=True, then=Value('Stopped')), default=Value('Available'), output_field=CharField()), delivery_status=Max('outbound__delivery'))
+    if sort.removeprefix('-') not in fields:
+        raise ValidationError('Unknown recipient sort column.')
+    query = query.order_by(('-' if sort.startswith('-') else '') + fields[sort.removeprefix('-')], 'id')
     rows, pagination = page_of(query, page)
     items = []
     for c in rows:

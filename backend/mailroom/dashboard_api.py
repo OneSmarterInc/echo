@@ -28,7 +28,12 @@ def dashboard(request):
     three_months = date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
     grain = "hour" if start == end else "month" if end >= three_months else "day"
     truncate = {"hour": TruncHour, "day": TruncDay, "month": TruncMonth}[grain]
+    source = request.query_params.get('source', 'all')
+    if source not in {'all', 'api', 'portal'}:
+        raise ValidationError('Choose All, API or Portal.')
     campaigns = campaign_query(request.user)
+    if source != 'all':
+        campaigns = campaigns.filter(created_via=source)
     jobs = Outbound.objects.filter(enrollment__campaign__in=campaigns, status="accepted", sent_at__gte=lower, sent_at__lt=upper)
     replied_back = jobs.filter(is_reply=True).count()
     jobs = jobs.filter(is_reply=False)
@@ -47,12 +52,22 @@ def dashboard(request):
     metrics = jobs.aggregate(sent=Count("id"), bounceReported=Count("id", filter=Q(delivery="bounce_reported")), estimatedDelivered=Count("id", filter=~Q(delivery__in=["bounce_reported", "bounced"])))
     metrics["replies"] = replies.count()
     metrics["repliedBack"] = replied_back
+    metrics['activeCampaigns'] = campaigns.filter(status='Running').count()
+    from .api import sender_scope
+    from django.db.models import Sum
+    senders = sender_scope(request.user).filter(status='Ready')
+    if source != 'all':
+        senders = senders.filter(campaign__in=campaigns).distinct()
+    metrics['capacity'] = senders.aggregate(n=Sum('limit'))['n'] or 0
     return Response({"metrics": metrics, "buckets": buckets, "grain": grain, "from": start.isoformat(), "to": end.isoformat()})
 
 
 @api_view(["GET"])
 def groups(request):
-    rows = Group.objects.all() if request.user.is_staff else Group.objects.filter(owner=request.user)
+    from .integration_api import provenance
+    rows = Group.objects.select_related('owner', 'created_by_key')
+    if not request.user.is_staff:
+        rows = rows.filter(owner=request.user)
     search = request.query_params.get("search", "")[:200]
     rows = rows.filter(Q(name__icontains=search) | Q(description__icontains=search))
     order = request.query_params.get("sort", "name")
@@ -70,4 +85,4 @@ def groups(request):
     rows = list(rows)
     from .models import Contact
     counts = dict(Contact.objects.filter(group__in=rows).values('group_id').annotate(n=Count('id')).values_list('group_id', 'n'))
-    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "columns": g.columns, "contactCount": counts.get(g.pk, 0), "contacts": []} for g in rows], "page": page, "total": total, "size": size})
+    return Response({"items": [{"id": str(g.pk), "name": g.name, "description": g.description, "columns": g.columns, "contactCount": counts.get(g.pk, 0), "contacts": [], **provenance(g)} for g in rows], "page": page, "total": total, "size": size})

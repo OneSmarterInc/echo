@@ -27,9 +27,10 @@ def private_response(request, data):
 
 
 def begin(request, user):
-    factor, _ = Authenticator.objects.get_or_create(user=user)
+    factor, _ = Authenticator.objects.only('enabled', 'version').get_or_create(user=user)
     logout(request)
-    request.session.cycle_key()
+    # logout.flush already discarded the old session key. SessionMiddleware
+    # creates the fresh challenge session once when this response is saved.
     request.session['mfa_pending'] = {
         'user': user.pk,
         'hash': user.get_session_auth_hash(),
@@ -63,8 +64,17 @@ class FactorThrottle(LoginThrottle):
 
 @method_decorator(csrf_protect, name='dispatch')
 class VerifyFactor(APIView):
+    # A pending password challenge, not an authenticated workspace session,
+    # authorizes this endpoint. The dispatch-level CSRF check remains required.
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle, FactorThrottle]
+
+    def dispatch(self, request, *args, **kwargs):
+        started = time.perf_counter()
+        response = super().dispatch(request, *args, **kwargs)
+        response['Server-Timing'] = f'mfa;dur={(time.perf_counter() - started) * 1000:.1f}'
+        return response
 
     def post(self, request):
         pending = request.session.get('mfa_pending', {})
@@ -75,15 +85,19 @@ class VerifyFactor(APIView):
             raise ValidationError('Enter a valid authenticator or recovery code.')
         code = code.strip().replace(' ', '')
         with transaction.atomic():
+            # Serialize code consumption and factor resets, not unrelated
+            # campaign mutations/imports that lock the account row.
+            factor = Authenticator.objects.select_for_update().filter(user_id=pending['user']).first()
+            if factor is None:
+                raise ValidationError('Authenticator changed. Start sign-in again.')
             user = (
                 get_user_model()
-                .objects.select_for_update()
+                .objects
                 .filter(pk=pending['user'], is_active=True)
                 .first()
             )
             if not user or not constant_time_compare(user.get_session_auth_hash(), pending['hash']):
                 raise ValidationError('Account changed. Start sign-in again.')
-            factor, _ = Authenticator.objects.get_or_create(user=user)
             enrolling = not factor.enabled
             if pending.get('enrolling') != enrolling or pending['version'] != factor.version:
                 raise ValidationError('Authenticator changed. Start sign-in again.')
@@ -93,10 +107,11 @@ class VerifyFactor(APIView):
             secret = decrypt(encrypted)
             counter = int(time.time() // 30)
             matched = None
+            totp = pyotp.TOTP(secret)
             if len(code) == 6 and code.isascii() and code.isdigit():
                 for candidate in [counter, counter - 1, counter + 1]:
                     if candidate > factor.last_counter and constant_time_compare(
-                        pyotp.TOTP(secret).at(candidate * 30), code
+                        totp.at(candidate * 30), code
                     ):
                         matched = candidate
                         break
@@ -122,7 +137,7 @@ class VerifyFactor(APIView):
                 ]
             if matched is not None:
                 factor.last_counter = matched
-            factor.save()
+            factor.save(update_fields=['secret', 'enabled', 'recovery_hashes', 'last_counter'])
             Audit.objects.create(
                 actor=user,
                 action='Enrolled authenticator'

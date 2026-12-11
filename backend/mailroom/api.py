@@ -1,3 +1,4 @@
+from .account_suppression import is_suppressed
 import ipaddress
 from django.conf import settings
 import uuid
@@ -9,7 +10,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Prefetch
 from django.http import HttpResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -22,7 +23,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
-from .models import Sender, Group, Contact, Template, Campaign, Enrollment, Outbound, Suppression, Draft, Audit
+from .models import AccountSuppression, Sender, Group, Contact, Template, Campaign, Enrollment, Outbound, Suppression, Draft, Audit
 from .services import launch, validate_config
 from .transport import encrypt, smtp, imap
 from .serializers import MutationSerializer, ReplySerializer
@@ -70,34 +71,39 @@ def snapshot(user, selection=None):
     def selected(query, field, key='id'):
         return query.filter(**{key + '__in': selection.get(field, [])})
 
+    from .integration_api import provenance
     from datetime import timedelta
     from .models import SendReservation, AlertPreference
-    senders = list(selected(sender_scope(user), 'senders'))
-    accounts = list(selected(User.objects.all() if user.is_staff else User.objects.filter(pk=user.pk), 'accounts').prefetch_related('senders'))
+    senders = list(selected(sender_scope(user).select_related('created_by', 'created_by_key'), 'senders'))
+    accounts = list(selected(User.objects.all() if user.is_staff else User.objects.filter(pk=user.pk), 'accounts').prefetch_related(Prefetch('senders', queryset=Sender.objects.only('id'))))
     alert_preferences = dict(AlertPreference.objects.filter(user__in=accounts).values_list('user_id', 'receive_alerts'))
     usage = dict(SendReservation.objects.filter(sender__in=senders, reserved_at__gt=timezone.now()-timedelta(hours=24)).values('sender_id').annotate(n=Count('id')).values_list('sender_id', 'n'))
     suppressed = selected(Suppression.objects.all(), 'suppression', 'email')
     if not user.is_staff:
-        suppressed = suppressed.filter(Q(email__in=Contact.objects.filter(group__owner=user).values('email')) | Q(email__in=Enrollment.objects.filter(campaign__owner=user).values('email')))
+        suppressed = suppressed.filter(Q(email__in=Contact.objects.filter(group__owner=user).values('email')) | Q(email__in=Enrollment.objects.filter(campaign__owner=user).values('email')) | Q(email__in=AccountSuppression.objects.filter(owner=user).values('email')))
+    global_blocks = list(suppressed)
+    manual_blocks = AccountSuppression.objects.filter(owner=user, email__in=selection.get('suppression', [])).exclude(email__in=Suppression.objects.values('email'))
+    suppression_rows = [{'email': row.email, 'reason': row.reason if user.is_staff else 'Do not send', 'scope': 'global'} for row in global_blocks]
+    suppression_rows += [{'email': row.email, 'reason': row.reason, 'scope': 'account'} for row in manual_blocks]
     result = {
         'version': 1, 'currentAccountId': str(user.pk),
         'senders': [{'id': str(s.pk), 'name': s.name, 'email': s.email, 'provider': s.provider,
                      'host': s.host, 'port': s.port, 'imap': s.imap, 'limit': s.limit,
                      'hourlyLimit': s.hourly_limit, 'minInterval': s.min_interval, 'status': s.status,
-                     'sent': usage.get(s.pk, 0), 'signatureHtml': s.signature_html, 'signatureCss': s.signature_css,
-                     'lastSync': s.last_sync.isoformat() if s.last_sync else None, 'error': s.error} for s in senders],
+                     'sent': usage.get(s.pk, 0), 'signatureHtml': s.signature_html, 'signatureCss': s.signature_css, 'fromEmail': s.from_email, 'fromName': s.from_name, 'replyTo': s.reply_to,
+                     'lastSync': s.last_sync.isoformat() if s.last_sync else None, 'error': s.error, **provenance(s)} for s in senders],
         'groups': [{'id': str(g.pk), 'name': g.name, 'description': g.description, 'revision': g.revision, 'columns': g.columns, 'contacts': []}
                    for g in selected(owned(Group.objects.all(), user), 'groups')],
-        'templates': [{**t.content, 'id': str(t.pk)} for t in selected(owned(Template.objects.all(), user), 'templates')],
+        'templates': [{**t.content, 'id': str(t.pk), **provenance(t)} for t in selected(owned(Template.objects.select_related('owner', 'created_by_key'), user), 'templates')],
         'campaigns': [{**c.config, 'id': str(c.pk), 'name': c.name, 'status': c.status,
                        'senderIds': [str(sender.pk) for sender in c.senders.all()]}
                       for c in selected(owned(Campaign.objects.filter(deleted_at__isnull=True), user), 'campaigns').prefetch_related('senders')],
         'accounts': [{'id': str(a.pk), 'name': a.first_name or a.username, 'email': a.email,
                       'role': 'Super Admin' if a.is_superuser else 'Admin' if a.is_staff else 'User', 'active': a.is_active, 'receiveAlerts': alert_preferences.get(a.pk, False),
                       'senderIds': [str(sender.pk) for sender in a.senders.all()]} for a in accounts],
-        'suppression': [{'email': row.email, 'reason': row.reason if user.is_staff else 'Do not send'} for row in suppressed],
-        'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first(),
-        'activity': [f'{row.created.isoformat()} Ãƒâ€šÃ‚Â· {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]],
+        'suppression': suppression_rows,
+        'draft': Draft.objects.filter(owner=user).values_list('content', flat=True).first() if selection.get('_includeDraft', True) else None,
+        'activity': [f'{row.created.isoformat()} Ãƒâ€šÃ‚Â· {row.action}' for row in Audit.objects.filter(Q(actor=user) | Q(actor__isnull=True)).order_by('-created')[:100]] if selection.get('_includeActivity', True) else [],
         'queue': [], 'conversations': [], 'hourly': [],
     }
     secrets = {f'senders:{row.pk}': row.credential for row in senders}
@@ -168,6 +174,7 @@ class LoginAccountThrottle(LoginThrottle):
 
 @method_decorator(csrf_protect, name='dispatch')
 class Login(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle, LoginAccountThrottle]
 
@@ -220,7 +227,7 @@ def save_sender(user, data):
         raise ValidationError('A mailbox password is required for a new sender.')
     if data.get('status') == 'Ready' and (not old or old.status != 'Ready'):
         raise ValidationError('Use Test connection to enable a sender.')
-    sender = old or Sender(id=identifier)
+    sender = old or Sender(id=identifier, created_by=user)
     email = check_email(data.get('email', sender.email))
     if Sender.objects.exclude(id=identifier).filter(email=email).exists():
         raise ValidationError('This sender already exists.')
@@ -246,6 +253,8 @@ def save_sender(user, data):
         raise ValidationError('Invalid sender status.')
     sender.signature_html = str(data.get('signatureHtml', sender.signature_html))[:50000]
     sender.signature_css = str(data.get('signatureCss', sender.signature_css))[:20000]
+    from .sender_identity import apply_sender_identity
+    apply_sender_identity(sender, data)
     sender.save()
 
 
@@ -506,7 +515,7 @@ def reply(request, identifier):
         last = enrollment.incoming.order_by('-received_at').first()
         if not last:
             raise ValidationError('No matched incoming reply exists.')
-        if enrollment.sender.status != 'Ready' or Suppression.objects.filter(email=enrollment.email).exists():
+        if enrollment.sender.status != 'Ready' or is_suppressed(enrollment.email, enrollment.campaign.owner_id):
             raise ValidationError('Sender unavailable or recipient suppressed.')
         body = data['body']
         if not body or len(body) > 100000:

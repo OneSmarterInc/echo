@@ -1,7 +1,8 @@
-from django.urls import path
+from django.urls import path, include
 from mailroom import bounce_api, email_render_api, sequence_tests, queue_api, mfa, dashboard_api, api, planning_api, read_api, operations, tracking, maintenance_api
 
 urlpatterns = [
+    path('api/', include('config.integration_urls')),
     path('api/campaigns/<uuid:identifier>/bounces/<uuid:job_id>/recover/', bounce_api.recover),
     path('api/campaigns/<uuid:identifier>/bounces/recover-all/', bounce_api.recover_all),
     path('api/campaigns/<uuid:identifier>/bounces/', bounce_api.analysis),

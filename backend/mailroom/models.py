@@ -3,6 +3,31 @@ from django.conf import settings
 from django.db import models
 
 
+class APIKey(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='integration_keys')
+    name = models.CharField(max_length=100)
+    prefix = models.CharField(max_length=20, unique=True)
+    digest = models.CharField(max_length=64)
+    scopes = models.JSONField(default=list)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+
+class IntegrationIdempotency(models.Model):
+    key = models.ForeignKey(APIKey, on_delete=models.CASCADE)
+    token = models.CharField(max_length=128)
+    digest = models.CharField(max_length=64)
+    response = models.JSONField(default=dict)
+    status = models.PositiveSmallIntegerField(default=200)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['key', 'token'], name='unique_integration_idempotency')]
+
+
 class SenderStatus(models.TextChoices):
     READY = 'Ready'
     PAUSED = 'Paused'
@@ -38,9 +63,15 @@ class DeliveryStatus(models.TextChoices):
 
 
 class Sender(models.Model):
+    created_via = models.CharField(max_length=10, default='portal', db_index=True)
+    created_by_key = models.ForeignKey(APIKey, null=True, blank=True, on_delete=models.SET_NULL, related_name='%(class)s_created')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_senders')
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
     name = models.CharField(max_length=150)
+    from_email = models.EmailField(blank=True, default='')
+    from_name = models.CharField(max_length=200, blank=True, default='')
+    reply_to = models.EmailField(blank=True, default='')
     provider = models.CharField(max_length=80, blank=True)
     host = models.CharField(max_length=253)
     port = models.PositiveIntegerField(default=465)
@@ -66,6 +97,8 @@ class Sender(models.Model):
 
 
 class Group(models.Model):
+    created_via = models.CharField(max_length=10, default='portal', db_index=True)
+    created_by_key = models.ForeignKey(APIKey, null=True, blank=True, on_delete=models.SET_NULL, related_name='%(class)s_created')
     columns = models.JSONField(default=list, blank=True)
     revision = models.PositiveBigIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -88,12 +121,17 @@ class Contact(models.Model):
 
 
 class Template(models.Model):
+    created_via = models.CharField(max_length=10, default='portal', db_index=True)
+    created_by_key = models.ForeignKey(APIKey, null=True, blank=True, on_delete=models.SET_NULL, related_name='%(class)s_created')
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     content = models.JSONField(default=dict)
 
 
 class Campaign(models.Model):
+    integration_scoped = models.BooleanField(default=False)
+    created_via = models.CharField(max_length=10, default='portal', db_index=True)
+    created_by_key = models.ForeignKey(APIKey, null=True, blank=True, on_delete=models.SET_NULL, related_name='%(class)s_created')
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -126,6 +164,7 @@ class Enrollment(models.Model):
 
 
 class Outbound(models.Model):
+    integration_scoped = models.BooleanField(default=False)
     bounce_evidence = models.JSONField(default=dict, blank=True)
     bounce_category = models.CharField(max_length=30, default="unknown", db_index=True)
     bounce_reported_at = models.DateTimeField(null=True, blank=True)
@@ -178,6 +217,17 @@ class Suppression(models.Model):
     email = models.EmailField(unique=True)
     reason = models.CharField(max_length=100)
     created = models.DateTimeField(auto_now_add=True)
+
+
+class AccountSuppression(models.Model):
+    """An account's manual block; never replaces a global safety suppression."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    email = models.EmailField()
+    reason = models.CharField(max_length=100, default='Manual block')
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['owner', 'email'], name='unique_account_suppression')]
 
 
 class Draft(models.Model):

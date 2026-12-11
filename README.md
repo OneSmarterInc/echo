@@ -141,3 +141,10 @@ Edit campaign pauses the plan and unlocks Audience & Senders group selection. Sa
 Campaign capacity is configured in Review & Schedule: each sender has a separate daily/hourly allowance for the first email and each follow-up. Limits are not divided among steps. Existing unscoped reservations age out conservatively for up to 24 hours after migration 0014. Provider restrictions and mailbox spacing remain in effect; inbox replies do not consume campaign capacity.
 
 Frontend requests no longer share one global interaction lock. Background reads do not block saves, independent mailbox tests and record actions can overlap, and conflicting actions wait in memory with a visible pending state. Late snapshots preserve successful local commits and unsaved edits; external edit conflicts still require resolution. Pending actions trigger the browser leave-page warning; they are not a durable offline queue.
+
+
+## Account integration API and page loading
+
+Echo now provides an account-scoped operational API at `/api/v1/`, with expiring scoped keys issued in the authenticated portal. Account administration remains portal-only. See [API contracts and usage](backend/INTEGRATION_API.md) and [integration flow, performance and rollout notes](docs/INTEGRATIONS_AND_PAGE_PERFORMANCE.md). API Keys also offers a Markdown guide download.
+
+Apply migrations `0020_integrations` and `0021_account_suppression` before the updated UI, and restart the API, worker and beat. The frontend now uses individual page/subtab URLs with lazy code and data loading; its hosting must support the included route fallback. No production deployment is implied by these repository changes.

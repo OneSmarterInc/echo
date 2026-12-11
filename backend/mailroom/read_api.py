@@ -11,8 +11,9 @@ from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from .models import Campaign, Group, Contact, Enrollment, Outbound, Incoming, Template, Suppression, CampaignPreparation
+from .models import AccountSuppression, Campaign, Group, Contact, Enrollment, Outbound, Incoming, Template, Suppression, CampaignPreparation
 from .concurrency import revisions
+from .account_suppression import blocked_expression, portal_rows
 
 PAGE_SIZE = 50
 COLLECTIONS = {'senders', 'groups', 'campaigns', 'templates', 'conversations', 'queue', 'suppression', 'accounts'}
@@ -70,42 +71,71 @@ def conversation_rows(items):
 
 def compact_state(request, pages=None):
     from .api import snapshot, sender_scope, owned
+    from .integration_api import provenance
     user = request.user
+    raw_collections = request.headers.get('X-Echo-Collections')
+    requested = set(raw_collections.split(',')) if raw_collections else COLLECTIONS | {'draft', 'activity'}
+    if requested - (COLLECTIONS | {'draft', 'activity'}):
+        raise ValidationError('Invalid page collection selection.')
+    requested.add('accounts')
     pages = pages if pages is not None else pages_for(request)
     campaigns = campaign_query(user)
-    workspace = request.headers.get("X-Echo-Projection") == "workspace"
+    workspace = bool(raw_collections) or request.headers.get("X-Echo-Projection") == "workspace"
     suppressions = Suppression.objects.all()
     if not user.is_staff:
-        suppressions = suppressions.filter(Q(email__in=Contact.objects.filter(group__owner=user).values('email')) | Q(email__in=Enrollment.objects.filter(campaign__owner=user).values('email')))
+        suppressions = suppressions.filter(Q(email__in=Contact.objects.filter(group__owner=user).values('email')) | Q(email__in=Enrollment.objects.filter(campaign__owner=user).values('email')) | Q(email__in=AccountSuppression.objects.filter(owner=user).values('email')))
     queries = {
         'senders': sender_scope(user).order_by('email'),
-        'groups': owned(Group.objects.annotate(contact_count=Count('contacts')), user).order_by('name', 'id'),
+        'groups': owned(Group.objects.select_related('owner', 'created_by_key').annotate(contact_count=Count('contacts')), user).order_by('name', 'id'),
         'templates': owned(Template.objects.all(), user).order_by('id'),
         'accounts': (get_user_model().objects.all() if user.is_staff else get_user_model().objects.filter(pk=user.pk)).order_by('id'),
         'suppression': suppressions.order_by('email'),
-        'campaigns': campaigns.prefetch_related('senders').order_by('-created', '-id'),
+        'campaigns': campaigns.select_related('owner', 'created_by_key').prefetch_related('senders').order_by('-created', '-id'),
         'conversations': Enrollment.objects.filter(campaign__in=campaigns).annotate(latest=Max('incoming__received_at')).filter(latest__isnull=False).order_by('-latest', '-id'),
         'queue': Outbound.objects.filter(enrollment__campaign__in=campaigns).filter(Q(status__in=['queued', 'sending', 'uncertain', 'failed', 'preparing', 'prepared']) | Q(delivery__in=['reported', 'bounce_reported'])).select_related('enrollment__campaign', 'enrollment__sender').defer('body', 'html', 'enrollment__attributes', 'enrollment__sender__credential', 'enrollment__sender__signature_html', 'enrollment__sender__signature_css').order_by('due_at', 'id'),
     }
+    if raw_collections and requested == {'accounts'}:
+        queries['accounts'] = get_user_model().objects.filter(pk=user.pk)
     if workspace:
         queries['queue'] = Outbound.objects.none()
     from .table_queries import apply_queries
     apply_queries(request, queries)
+    queries['suppression'] = portal_rows(user, queries['suppression'], json.loads(request.headers.get('X-Echo-Queries', '{}')).get('suppression', {}))
     rows, pagination = {}, {}
     for field, query in queries.items():
+        if field not in requested:
+            rows[field] = []
+            continue
         rows[field], pagination[field] = page_of(query, pages.get(field, 0))
+    from types import SimpleNamespace
+    rows['suppression'] = [SimpleNamespace(**item) for item in rows['suppression']]
+    # A deep link can refer to a record outside the first page.
+    from .api import check_id
+    for field, header in [('campaigns', 'X-Echo-Campaign'), ('groups', 'X-Echo-Group'), ('conversations', 'X-Echo-Conversation')]:
+        identifier = request.headers.get(header)
+        if identifier and field in requested:
+            identifier = check_id(identifier)
+            if not any(item.pk == identifier for item in rows[field]):
+                query = campaign_query(user).select_related('owner', 'created_by_key').prefetch_related('senders') if field == 'campaigns' else owned(Group.objects.select_related('owner', 'created_by_key').annotate(contact_count=Count('contacts')), user)
+                if field == 'conversations':
+                    query = Enrollment.objects.filter(campaign__in=campaigns, incoming__isnull=False).distinct()
+                rows[field].append(get_object_or_404(query, pk=identifier))
     # Reuse established credential omission and account serialization, but never
     # materialize historical campaigns/contacts in this base projection.
     selection = {field: [str(item.pk) for item in rows[field]] for field in ['senders', 'templates', 'accounts']}
     selection['accounts'] = list(set(selection['accounts'] + [str(user.pk)]))
     selection['suppression'] = [item.email for item in rows['suppression']]
+    selection['_includeDraft'] = 'draft' in requested
+    selection['_includeActivity'] = 'activity' in requested
     state = snapshot(user, selection)
+    if raw_collections:
+        state['loadedCollections'] = sorted(requested)
     for collection in ['senders', 'accounts', 'suppression']:
         positions = {str(item.email if collection == 'suppression' else item.pk): i for i, item in enumerate(rows[collection])}
         state[collection].sort(key=lambda item: positions.get(str(item.get('email' if collection == 'suppression' else 'id')), len(positions)))
     state['pagination'] = pagination
     state['groups'] = [{'id': str(g.id), 'name': g.name, 'description': g.description, 'columns': g.columns, 'revision': g.revision,
-                        'contacts': [], 'contactCount': g.contact_count} for g in rows['groups']]
+                        'contacts': [], 'contactCount': g.contact_count, **provenance(g)} for g in rows['groups']]
     ids = [c.pk for c in rows['campaigns']]
     job_counts = {row['enrollment__campaign_id']: row for row in Outbound.objects.filter(enrollment__campaign_id__in=ids).values('enrollment__campaign_id').annotate(
         estimatedDelivered=Count('id', filter=Q(status='accepted') & ~Q(delivery__in=['bounce_reported', 'bounced'])), imageLoads=Count('id', filter=Q(status='accepted', first_image_load_at__isnull=False)), readReceipts=Count('id', filter=Q(status='accepted', read_receipt_at__isnull=False)), deliveryReported=Count('id', filter=Q(status='accepted', delivery='reported')), bounceReported=Count('id', filter=Q(status='accepted', delivery='bounce_reported')), accepted=Count('id', filter=Q(status='accepted')), confirmed=Count('id', filter=Q(status='accepted', delivery='confirmed')),
@@ -124,7 +154,7 @@ def compact_state(request, pages=None):
     for campaign in rows['campaigns']:
         counts = job_counts.get(campaign.pk, {})
         state['campaigns'].append({**campaign.config, 'id': str(campaign.pk), 'name': campaign.name, 'status': campaign.status,
-            'senderIds': [str(s.pk) for s in campaign.senders.all()], 'created': campaign.created.isoformat(), 'audience': [],
+            **provenance(campaign), 'senderIds': [str(s.pk) for s in campaign.senders.all()], 'created': campaign.created.isoformat(), 'audience': [],
             'preparationStatus': preparations.get(campaign.pk, 'complete'), 'audienceCount': recipient_counts.get(campaign.pk, 0), 'replies': reply_counts.get(campaign.pk, 0),
             **{key: counts.get(key, 0) for key in ['estimatedDelivered', 'accepted', 'confirmed', 'bounced', 'failed', 'imageLoads', 'readReceipts', 'deliveryReported', 'bounceReported']},
             'hourly': [{'hour': h, 'sent': sent_by_campaign.get((campaign.pk, h), 0), 'replies': replies_by_campaign.get((campaign.pk, h), 0)} for h in range(24)]})
@@ -136,7 +166,7 @@ def compact_state(request, pages=None):
         'due': j.due_at.isoformat(), **queue_timing(j, timing_cache), 'error': j.error or ('Unverified delivery report; review with provider.' if j.delivery in ['reported', 'bounce_reported'] else '')} for j in rows['queue']]
     if workspace:
         state['hourly'] = []
-        state['metrics'] = {'activeCampaigns': campaigns.filter(status='Running').count()}
+        state['metrics'] = {'activeCampaigns': campaigns.filter(status='Running').count() if not raw_collections or 'campaigns' in requested else 0}
     else:
         sent_hours = hour_counts(Outbound.objects.filter(enrollment__campaign__in=campaigns, sent_at__gte=start), 'sent_at')
         reply_hours = hour_counts(Incoming.objects.filter(enrollment__campaign__in=campaigns, received_at__gte=start), 'received_at')
@@ -182,7 +212,7 @@ def contacts_page(request, kind, identifier):
             raise ValueError()
     except ValueError:
         raise ValidationError('Invalid page.')
-    query = contacts_query(request, kind, identifier).annotate(blocked=Exists(Suppression.objects.filter(email=OuterRef('email'))))
+    query = contacts_query(request, kind, identifier).annotate(blocked=blocked_expression(OuterRef('campaign__owner_id') if kind == 'campaigns' else OuterRef('group__owner_id')))
     if kind == 'campaigns':
         query = query.annotate(replied=Exists(Incoming.objects.filter(enrollment=OuterRef('pk')))).prefetch_related(
             Prefetch('outbound', queryset=Outbound.objects.filter(is_reply=False).only('id', 'enrollment_id', 'step', 'occurrence', 'status', 'delivery', 'sent_at', 'error', 'read_receipt_at', 'first_image_load_at', 'image_tracking').order_by('step', 'occurrence')))

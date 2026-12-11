@@ -280,7 +280,7 @@ To: recipient@example.com
         group = Group.objects.create(owner=self.other, name='Owned')
         Contact.objects.create(group=group, email='private@example.com')
         self.assertEqual(self.client.get('/api/state/').json()['suppression'], [
-            {'email': 'private@example.com', 'reason': 'Do not send'}])
+            {'email': 'private@example.com', 'reason': 'Do not send', 'scope': 'global'}])
 
     def test_connection_window_revocation(self):
         for change in ['deactivate', 'demote', 'unassign']:

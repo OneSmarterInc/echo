@@ -138,12 +138,15 @@ def build_message(outbound):
     enrollment = outbound.enrollment
     sender = enrollment.sender
     msg = EmailMessage()
-    from .sender_identity import from_address, from_name
+    from .sender_identity import from_address, from_name, reply_to_address
     address = from_address(sender, getattr(enrollment, 'from_email', ''))
     name = from_name(sender, getattr(enrollment, 'from_name', ''))
     msg['From'] = formataddr((name, address))
-    if address.lower() != sender.email.lower():
-        msg['Reply-To'] = formataddr((sender.name, sender.email))
+    reply_to = reply_to_address(sender)
+    if reply_to:
+        msg['Reply-To'] = reply_to
+    elif address.lower() != sender.email.lower():
+        msg['Reply-To'] = formataddr((from_name(sender), sender.email))
     msg['To'] = enrollment.email
     msg['Subject'] = outbound.subject
     msg['Message-ID'] = outbound.message_id

@@ -1,4 +1,5 @@
 """Authenticated, durable sequence tests, isolated from the campaign ledger."""
+from .account_suppression import is_suppressed, blocked_emails
 
 from datetime import timedelta
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from celery import shared_task
-from .models import CampaignTestBatch, Audit, Suppression
+from .models import CampaignTestBatch, Audit
 from .serializers import StepSerializer
 from .transport import smtp, render_html, build_message
 from .personalization import personalize
@@ -68,7 +69,7 @@ def create_test(request):
     if not sender:
         raise PermissionDenied('Choose an assigned sender with a working connection.')
     emails = list(dict.fromkeys(email.lower() for email in values['emails']))
-    if Suppression.objects.filter(email__in=emails).exists():
+    if blocked_emails(emails, request.user.pk):
         raise ValidationError('A test address is suppressed. Use another controlled inbox.')
     selected_step = values.get('stepIndex')
     if request.path.endswith('/single/') and selected_step is None:
@@ -115,10 +116,17 @@ def test_status(request, identifier):
     return Response(projection(get_object_or_404(rows, pk=identifier)))
 
 
+def test_sender_scope(batch):
+    """Recheck integration ownership even when the key belongs to portal staff."""
+    if batch.payload.get('createdVia') == 'api':
+        from .integration_api import account_rows
+        return account_rows('senders', batch.owner)
+    from .api import sender_scope
+    return sender_scope(batch.owner)
+
+
 @shared_task
 def send_test_message(identifier):
-    from .api import sender_scope
-
     with transaction.atomic():
         batch = (
             CampaignTestBatch.objects.select_for_update()
@@ -130,7 +138,7 @@ def send_test_message(identifier):
             return
         if (
             not batch.owner.is_active
-            or not sender_scope(batch.owner).filter(pk=batch.sender_id, status='Ready').exists()
+            or not test_sender_scope(batch).filter(pk=batch.sender_id, status='Ready').exists()
         ):
             batch.status, batch.error = 'failed', 'Sender unavailable or permission removed.'
             batch.save(update_fields=['status', 'error', 'updated'])
@@ -141,7 +149,7 @@ def send_test_message(identifier):
     submitting = False
     try:
         item = batch.payload['messages'][batch.cursor]
-        if Suppression.objects.filter(email__iexact=item['email']).exists():
+        if is_suppressed(item['email'], batch.owner_id):
             raise ValueError('Recipient unsubscribed or blocked.')
         from .opt_out import preview_unsubscribe_url
         step = item['step']
@@ -165,11 +173,11 @@ def send_test_message(identifier):
         batch.owner.refresh_from_db()
         # Recheck authorization immediately before submission.
         if (
-            not sender_scope(batch.owner).filter(pk=batch.sender_id, status='Ready').exists()
+            not test_sender_scope(batch).filter(pk=batch.sender_id, status='Ready').exists()
             or not type(batch.owner).objects.filter(pk=batch.owner_id, is_active=True).exists()
         ):
             raise ValueError('Sender unavailable or permission removed.')
-        if Suppression.objects.filter(email__iexact=item['email']).exists():
+        if is_suppressed(item['email'], batch.owner_id):
             raise ValueError('Recipient unsubscribed or blocked.')
         submitting = True
         refused = client.send_message(message, from_addr=batch.sender.email, to_addrs=[item['email']])

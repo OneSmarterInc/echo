@@ -23,7 +23,7 @@ class Command(BaseCommand):
         )
         if not user:
             raise CommandError('Account not found.')
-        factor, _ = Authenticator.objects.get_or_create(user=user)
+        factor, _ = Authenticator.objects.select_for_update().get_or_create(user=user)
         factor.secret, factor.enabled, factor.recovery_hashes, factor.last_counter = (
             '',
             False,

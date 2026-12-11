@@ -45,7 +45,7 @@ def revise_campaign(campaign, config, name, user=None):
     additions = []
     added_ids = []
     # Exclude existing enrollments in SQL instead of loading the full audience.
-    new_contacts = audience_rows(config, user or campaign.owner).filter(blocked=False).exclude(
+    new_contacts = audience_rows(config, user or campaign.owner, suppression_owner_id=campaign.owner_id).filter(blocked=False).exclude(
         email__in=campaign.enrollments.values('email')
     )
     for contact in new_contacts.iterator(chunk_size=500):

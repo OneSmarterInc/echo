@@ -261,6 +261,10 @@ class TemplateSerializer(DesignSerializer):
 
 
 class SenderSerializer(serializers.Serializer):
+    fromEmail = Email(allow_blank=True, required=False)
+    fromName = Text(max_length=200, allow_blank=True, required=False)
+    replyTo = Email(allow_blank=True, required=False)
+
     # Keep partial records compatible; creation requirements are checked by the service.
     id = Identifier()
     name = Text(max_length=150, required=False)

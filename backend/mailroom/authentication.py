@@ -8,7 +8,8 @@ class VerifiedSessionAuthentication(SessionAuthentication):
         if not result:
             return None
         user, auth = result
-        factor = Authenticator.objects.filter(user=user, enabled=True).first()
-        if not factor or request.session.get('mfa_version') != factor.version:
+        # Keep revocation live on every request without loading MFA secrets.
+        version = Authenticator.objects.filter(user_id=user.pk, enabled=True).values_list('version', flat=True).first()
+        if version is None or request.session.get('mfa_version') != version:
             return None
         return user, auth

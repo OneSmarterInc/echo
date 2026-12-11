@@ -25,8 +25,20 @@ def recover_report(job_id):
         cache.set(key, {'state': state, 'message': message}, timeout=600)
         Outbound.objects.filter(pk=job_id).update(recovery_state=state, recovery_message=message[:600])
     try:
-        job = Outbound.objects.select_related('enrollment__sender').get(
+        job = Outbound.objects.select_related('enrollment__sender', 'enrollment__campaign__owner').get(
             pk=job_id, delivery__in=['bounce_reported', 'bounced'], status='accepted')
+        def permitted():
+            if not job.integration_scoped and not job.enrollment.campaign.integration_scoped:
+                return True
+            from django.db.models import Q
+            from django.contrib.auth import get_user_model
+            from .models import Sender
+            owner_id = job.enrollment.campaign.owner_id
+            return get_user_model().objects.filter(pk=owner_id, is_active=True).exists() and Sender.objects.filter(
+                Q(created_by_id=owner_id) | Q(users__pk=owner_id), pk=job.enrollment.sender_id).exists()
+        if not permitted():
+            result('error', 'Account or mailbox access was revoked. Recovery was not performed.')
+            return
         sender_lock = f'bounce-recovery-sender:{job.enrollment.sender_id}'
         if not cache.add(sender_lock, str(job_id), timeout=150):
             sender_lock = None
@@ -60,6 +72,9 @@ def recover_report(job_id):
             evidence = matched_evidence(raw, job.message_id, job.enrollment.email)
             if not evidence or not (evidence['status'] or evidence['diagnostic']):
                 continue
+            if not permitted():
+                result('error', 'Account or mailbox access was revoked during recovery.')
+                return
             evidence['recoveredAt'] = timezone.now().isoformat()
             Outbound.objects.filter(pk=job.pk).update(
                 bounce_evidence=evidence,

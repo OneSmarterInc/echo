@@ -108,7 +108,7 @@ def launch(campaign: Campaign, user):
         Outbound.objects.bulk_create(jobs, batch_size=500)
         enrollments.clear()
         jobs.clear()
-    for count, contact in enumerate(eligible_contacts(config, user), start=1):
+    for count, contact in enumerate(eligible_contacts(config, user, suppression_owner_id=campaign.owner_id), start=1):
         sender = senders[(count-1) % len(senders)]
         from .sender_identity import from_address, from_name
         enrollment = Enrollment(campaign=campaign, sender=sender, from_email=from_address(sender, config.get('fromEmails', {}).get(str(sender.pk), '')), from_name=from_name(sender, config.get('fromNames', {}).get(str(sender.pk), '')), email=contact.email, name=contact.name, company=contact.company, attributes=contact.attributes)

@@ -1,4 +1,5 @@
 """Authenticated, audited maintenance actions; no direct client ledger writes."""
+from .account_suppression import is_suppressed
 from django.contrib.auth import get_user_model, update_session_auth_hash
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -80,7 +81,7 @@ def resolve_uncertain(request, identifier):
         if values['outcome'] == 'sent':
             job.status, job.sent_at = 'accepted', values['sentAt']
         else:
-            if Suppression.objects.filter(email=enrollment.email).exists() or (enrollment.stopped and not job.is_reply) or campaign.status in ['Archived', 'Completed']:
+            if is_suppressed(enrollment.email, campaign.owner_id) or (enrollment.stopped and not job.is_reply) or campaign.status in ['Archived', 'Completed']:
                 raise ValidationError({'detail': 'This message cannot be retried because the recipient or campaign is stopped.'})
             job.status, job.due_at = 'queued', timezone.now()
         job.error = ''
@@ -108,6 +109,7 @@ def remove_contact(request, identifier):
 class SuppressionInput(serializers.Serializer):
     email = serializers.EmailField()
     reason = serializers.CharField(max_length=500)
+    scope = serializers.ChoiceField(choices=['global', 'account'], default='global')
 
 
 @api_view(['POST'])
@@ -117,8 +119,10 @@ def remove_suppression(request):
     data.is_valid(raise_exception=True)
     email = data.validated_data['email'].lower()
     with transaction.atomic():
-        block = get_object_or_404(Suppression.objects.select_for_update(), email=email)
-        if block.reason.strip().casefold().startswith('unsubscrib'):
+        from .models import AccountSuppression
+        rows = AccountSuppression.objects.filter(owner=request.user) if data.validated_data['scope'] == 'account' else Suppression.objects.all()
+        block = get_object_or_404(rows.select_for_update(), email=email)
+        if isinstance(block, Suppression) and block.reason.strip().casefold().startswith('unsubscrib'):
             raise PermissionDenied('Unsubscribe blocks cannot be removed. Recipient consent policy is required.')
         Audit.objects.create(actor=request.user, action='Removed suppression', target_kind='suppression', target_id=str(block.pk), details={'email': email, 'previousReason': block.reason, 'reason': data.validated_data['reason']})
         block.delete()

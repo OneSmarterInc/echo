@@ -1,10 +1,11 @@
 """Audience eligibility shared by review and launch, without history disclosure."""
-from django.db.models import Case, Exists, IntegerField, OuterRef, Value, When
+from django.db.models import Case, IntegerField, Value, When
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from .models import Contact, Group, Suppression
+from .models import Contact, Group
+from .account_suppression import blocked_expression
 
 
-def audience_rows(config, user, now=None):
+def audience_rows(config, user, now=None, suppression_owner_id=None):
     identifiers = config.get('groupIds', [])
     if not isinstance(identifiers, list) or len(identifiers) > 1000:
         raise ValidationError('Choose recipient groups.')
@@ -16,13 +17,13 @@ def audience_rows(config, user, now=None):
     priority = Case(*[When(group_id=value, then=Value(index)) for index, value in enumerate(identifiers)],
                     default=Value(0), output_field=IntegerField())
     return Contact.objects.filter(group__in=groups).annotate(
-        blocked=Exists(Suppression.objects.filter(email=OuterRef('email'))),
+        blocked=blocked_expression(suppression_owner_id if suppression_owner_id is not None else user.pk),
     ).order_by(priority, 'email', 'id')
 
 
-def eligible_contacts(config, user, now=None):
+def eligible_contacts(config, user, now=None, suppression_owner_id=None):
     seen = set()
-    for contact in audience_rows(config, user, now).iterator(chunk_size=1000):
+    for contact in audience_rows(config, user, now, suppression_owner_id).iterator(chunk_size=1000):
         if contact.email in seen:
             continue
         seen.add(contact.email)

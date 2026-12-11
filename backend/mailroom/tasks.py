@@ -1,3 +1,4 @@
+from .account_suppression import is_suppressed
 from .bounce_recovery import recover_report  # noqa: F401
 from .sequence_tests import dispatch_tests, send_test_message  # noqa: F401
 from itertools import chain
@@ -85,6 +86,16 @@ def dispatch():
             Campaign.objects.filter(id=campaign.id, status__in=['Running', 'Scheduled']).update(status='Completed')
 
 
+def sending_permitted(job, sender, owner):
+    """API-initiated work must never inherit the portal staff bypass."""
+    strict = job.integration_scoped or job.enrollment.campaign.integration_scoped or job.enrollment.campaign.created_via == 'api'
+    if not owner.is_active:
+        return False
+    if strict:
+        return sender.created_by_id == owner.pk or sender.users.filter(pk=owner.pk).exists()
+    return owner.is_staff or sender.users.filter(pk=owner.pk).exists()
+
+
 @shared_task
 def send_one(sender_id):
     # Serialize every campaign and manual reply sharing this mailbox.
@@ -107,12 +118,12 @@ def send_one(sender_id):
                           queued_candidates(sender, eligible_campaigns, now, False) if available <= now else ()):
             enrollment = item.enrollment
             owner = enrollment.campaign.owner
-            if not owner.is_active or (not owner.is_staff and not sender.users.filter(pk=owner.id).exists()):
+            if not sending_permitted(item, sender, owner):
                 item.status = 'cancelled'
                 item.error = 'Campaign owner no longer has permission to use this sender.'
                 item.save(update_fields=['status', 'error'])
                 continue
-            if Suppression.objects.filter(email=enrollment.email).exists() or (enrollment.stopped and not item.is_reply):
+            if is_suppressed(enrollment.email, enrollment.campaign.owner_id) or (enrollment.stopped and not item.is_reply):
                 item.status = 'cancelled'
                 item.save(update_fields=['status'])
                 continue
@@ -161,8 +172,8 @@ def send_one(sender_id):
         job.enrollment.campaign.refresh_from_db()
         owner = job.enrollment.campaign.owner
         owner.refresh_from_db()
-        permitted = owner.is_active and (owner.is_staff or sender.users.filter(pk=owner.pk).exists())
-        if not permitted or job.status != 'sending' or sender.status != 'Ready' or Suppression.objects.filter(email=job.enrollment.email).exists() or (not job.is_reply and (job.enrollment.stopped or job.enrollment.campaign.status not in ['Running', 'Scheduled'])):
+        permitted = sending_permitted(job, sender, owner)
+        if not permitted or job.status != 'sending' or sender.status != 'Ready' or is_suppressed(job.enrollment.email, job.enrollment.campaign.owner_id) or (not job.is_reply and (job.enrollment.stopped or job.enrollment.campaign.status not in ['Running', 'Scheduled'])):
             job.status = 'cancelled'
             job.error = 'Sending permission or campaign availability changed before submission.'
         elif not job.is_reply and not allowed_time(job.enrollment.campaign.config, timezone.now()):

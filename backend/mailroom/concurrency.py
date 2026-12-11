@@ -22,6 +22,9 @@ EXCLUDED = {
                   'imageLoads', 'readReceipts', 'deliveryReported', 'bounceReported', 'replies', 'created', 'failed', 'audienceCount', 'preparationStatus'},
     'conversations': {'messages', 'messageCount', 'category', 'subject', 'contact', 'senderId', 'campaignId'},
 }
+# Display-only provenance is not editable content. Page projections include it,
+# while internal selected-record snapshots may omit it.
+PROVENANCE = {'ownerId', 'ownerName', 'createdVia', 'apiKeyId', 'apiKeyName'}
 FIELDS = ('senders', 'groups', 'templates', 'campaigns', 'accounts',
           'suppression', 'conversations')
 
@@ -36,7 +39,7 @@ def revisions(state: dict, secrets: dict) -> dict[str, str]:
     for field in FIELDS:
         for row in state[field]:
             key = f"{field}:{row.get('id', row.get('email'))}"
-            content = {k: v for k, v in row.items() if k not in EXCLUDED.get(field, set())}
+            content = {k: v for k, v in row.items() if k not in EXCLUDED.get(field, set()) | PROVENANCE}
             if 'senderIds' in content:
                 content['senderIds'] = sorted(content['senderIds'])
             if 'contacts' in content:

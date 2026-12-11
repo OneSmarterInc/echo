@@ -5,7 +5,7 @@ from rest_framework.exceptions import ValidationError
 
 
 def from_address(sender, value=''):
-    address = value.strip() or sender.email
+    address = value.strip() or getattr(sender, 'from_email', '') or sender.email
     try:
         validate_email(address)
     except DjangoValidationError:
@@ -32,7 +32,30 @@ def validate_from_addresses(config, senders):
 
 
 def from_name(sender, value=''):
-    name = value.strip() or sender.name
+    name = value.strip() or getattr(sender, 'from_name', '') or sender.name
     if len(name) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise ValidationError('Sender name must be at most 200 characters without line breaks or control characters.')
     return name
+
+
+def reply_to_address(sender):
+    address = getattr(sender, 'reply_to', '').strip()
+    if not address:
+        return ''
+    try:
+        validate_email(address)
+    except DjangoValidationError:
+        raise ValidationError('Enter a valid Reply-To email address.')
+    if any(ord(c) < 32 or ord(c) == 127 for c in address):
+        raise ValidationError('Invalid Reply-To email address.')
+    return address
+
+
+def apply_sender_identity(sender, data):
+    for source, field in [('fromEmail', 'from_email'), ('fromName', 'from_name'), ('replyTo', 'reply_to')]:
+        if source in data:
+            setattr(sender, field, data[source].strip())
+    # Validate the merged record, including changing the authenticated mailbox domain.
+    from_address(sender)
+    from_name(sender)
+    reply_to_address(sender)
